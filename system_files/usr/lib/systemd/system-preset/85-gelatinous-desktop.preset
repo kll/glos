@@ -17,9 +17,6 @@ enable NetworkManager.service
 # Local debug SSH only when ENABLE_SSHD=1 flips this line during build
 disable sshd.service
 
-# Hummingbird serial karg spawns serial-getty@ttyS0; mask/disable on desktop
-disable serial-getty@ttyS0.service
-
 # Keep Fedora/shadow-utils account flow rather than homed interactive prompt
 disable systemd-homed-firstboot.service
 

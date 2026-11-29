@@ -157,7 +157,8 @@ flowchart LR
      with COSMIC + `greetd`/`cosmic-greeter` (using Fedora repos at build time
      first to map the exact dependency closure).
    - Pass `bootc container lint --fatal-warnings` and boot to a working COSMIC
-     desktop in a local QEMU VM (`bootc install to-disk` + `ghcr.io/qemus/qemu`).
+     desktop in a local QEMU/KVM VM (`bootc install to-disk` + `scripts/boot-vm.sh` /
+     `scripts/verify-vm.sh`).
 2. **Milestone 2 — Common base + flavors + caching:**
    - Add `ublue-os/brew`, `ujust`, `uupd`, locales/firmware, and COSMIC
      defaults.
@@ -184,22 +185,27 @@ Verified during Milestone 1 (2026-11-29):
   `os-minimal` omits `btrfs-progs`, Milestone 1 installs VMs with `--filesystem ext4`
   (deferring the patched Fedora kernel cache / btrfs composefs to Milestone 2).
 - **COSMIC dependency closure on Hummingbird:** With Hummingbird at
-  `priority=10`, Fedora 44 at `priority=90`, and `--setopt=install_weak_deps=False`,
-  the 21-package manifest in `packages/cosmic.toml` resolves cleanly in 278 RPMs
-  (~417 MiB download) with zero GNOME Shell/Mutter/GDM packages. Explicitly
+  `priority=10`, Fedora 44 mirror metalinks at `priority=90` (unpinned in
+  Milestone 1), and `--setopt=install_weak_deps=False --setopt=tsflags=nodocs`,
+  the 21-package manifest in `packages/cosmic.toml` resolves cleanly in ~278 RPMs
+  as of 2026-11-29 with zero GNOME Shell/Mutter/GDM packages. Explicitly
   selecting `power-profiles-daemon` satisfies `cosmic-settings`'s `ppd-service`
   dependency without pulling `tuned-ppd` -> `tuned` -> `rpm-ostree`.
-- **`greetd` / `cosmic-greeter` & SELinux Enforcing:** `cosmic-greeter` ships
-  `/etc/greetd/cosmic-greeter.toml`, `cosmic-greeter.service`
+- **`greetd` / `cosmic-greeter`, kargs, & SELinux Enforcing:** `cosmic-greeter`
+  ships `/etc/greetd/cosmic-greeter.toml`, `cosmic-greeter.service`
   (`Alias=display-manager.service`), and `cosmic-greeter-daemon.service`;
   `greetd.service` stays disabled while `cosmic-greeter.service` is enabled.
-  `os-minimal`'s `HOME=/var/home` in `/etc/default/useradd` must be switched to
-  `HOME=/home` *before* installing `greetd-selinux` (and validated with
-  `semodule -n -B` / `semodule -N --refresh`), otherwise `genhomedircon` labels
-  `/var/home` as `default_t` and blocks user creation. With that fix and
-  `d /var/lib/greetd 0750 greetd greetd -` in `tmpfiles.d`, `cosmic-greeter`,
-  `useradd`, and COSMIC Wayland login run under SELinux **Enforcing** with zero
-  AVC denials in QEMU (`virtio-gpu-pci`).
+  Overriding `/usr/lib/bootc/kargs.d/00-base.toml` to `console=tty1` prevents
+  Hummingbird's `console=ttyS0,115200n8` from hijacking `/dev/console` and
+  spawning `serial-getty@ttyS0`, while VM test disks re-add `ttyS0` via
+  `--karg`. `systemd-resolved` works cleanly with upstream
+  `PrivateTmp=disconnected`. `os-minimal`'s `HOME=/var/home` in
+  `/etc/default/useradd` must be switched to `HOME=/home` *before* installing
+  `greetd-selinux` (and validated with `semodule -n -B` / `semodule -N --refresh`),
+  otherwise `genhomedircon` labels `/var/home` as `default_t` and blocks user
+  creation. With that fix and `d /var/lib/greetd 0750 greetd greetd -` in
+  `tmpfiles.d`, `cosmic-greeter`, `useradd`, and COSMIC Wayland login run under
+  SELinux **Enforcing** with zero AVC denials in QEMU (`virtio-gpu-pci`).
 
 Still open for Milestones 2 & 3:
 

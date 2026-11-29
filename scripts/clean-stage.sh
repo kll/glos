@@ -3,20 +3,26 @@ set -euo pipefail
 
 prune_var_cache() {
     [ -d /var/cache ] || return 0
-    find /var/cache -mindepth 1 -maxdepth 1 -type d ! -name rpm-ostree -exec rm -fr {} +
+    find /var/cache -mindepth 1 -maxdepth 1 -type d -exec rm -fr {} +
 }
 
 clear_dir() {
-    local dir="$1"
+    local dir="$1" entry
     [ -d "${dir}" ] || return 0
-    find "${dir}" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+    while IFS= read -r -d '' entry; do
+        # Skip active container runtime bind mounts (e.g., /run/.containerenv).
+        if mountpoint -q "${entry}" 2>/dev/null; then
+            continue
+        fi
+        rm -rf "${entry}"
+    done < <(find "${dir}" -mindepth 1 -maxdepth 1 -print0)
 }
 
-# Strip build-time /var residue (logs, libdnf5, etc.), keeping only /var/cache/rpm-ostree.
+# Strip build-time /var residue (logs, libdnf5, etc.).
 find /var/* -maxdepth 0 -type d ! -name cache -exec rm -fr {} +
 prune_var_cache
 
-# Empty /run, /tmp, and /boot without replacing mountpoints (/run/.containerenv is bind-mounted).
+# Empty /run, /tmp, and /boot without removing active runtime mountpoints.
 clear_dir /run
 clear_dir /tmp
 clear_dir /boot
@@ -37,10 +43,14 @@ if [[ -n "${fc_cache}" ]]; then
     prune_var_cache
 fi
 
-# Guard against leaking build-only Fedora repo definitions into the committed image.
+# Guard against leaking build-only Fedora repo definitions or GPG pubkeys into the image.
 if compgen -G '/etc/yum.repos.d/*fedora*' >/dev/null; then
     echo "ERROR: Fedora repo definitions leaked into /etc/yum.repos.d/" >&2
     ls -la /etc/yum.repos.d/ >&2
+    exit 1
+fi
+if rpm -q gpg-pubkey 2>/dev/null | grep -q '^gpg-pubkey-36f612dc'; then
+    echo "ERROR: Fedora 44 GPG pubkey leaked into rpmdb" >&2
     exit 1
 fi
 

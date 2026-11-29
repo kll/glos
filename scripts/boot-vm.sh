@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DISK="${1:-${DISK:-output/bootable.raw}}"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DISK="${1:-${DISK:-${REPO_ROOT}/output/bootable.raw}}"
 if [[ ! -f "${DISK}" ]]; then
     echo "ERROR: disk image '${DISK}' not found; run scripts/build-disk.sh first" >&2
     exit 1
@@ -17,6 +18,7 @@ SNAPSHOT="${SNAPSHOT:-1}"
 HEADLESS="${HEADLESS:-0}"
 QMP_SOCK="${QMP_SOCK:-}"
 SERIAL_LOG="${SERIAL_LOG:-}"
+OVMF_VARS_PATH="${OVMF_VARS_PATH:-}"
 
 OVMF_CODE="${OVMF_CODE:-/usr/share/edk2/ovmf/OVMF_CODE.fd}"
 OVMF_VARS_SRC="${OVMF_VARS_SRC:-/usr/share/edk2/ovmf/OVMF_VARS.fd}"
@@ -24,17 +26,6 @@ OVMF_VARS_SRC="${OVMF_VARS_SRC:-/usr/share/edk2/ovmf/OVMF_VARS.fd}"
 if [[ ! -f "${OVMF_CODE}" || ! -f "${OVMF_VARS_SRC}" ]]; then
     echo "ERROR: OVMF firmware not found (${OVMF_CODE}, ${OVMF_VARS_SRC})" >&2
     exit 1
-fi
-
-if [[ "${SNAPSHOT}" == "1" ]]; then
-    OVMF_VARS="$(mktemp -p /var/tmp gelatinous-ovmf-vars.XXXXXX.fd)"
-    cp "${OVMF_VARS_SRC}" "${OVMF_VARS}"
-    trap 'rm -f "${OVMF_VARS}"' EXIT
-else
-    OVMF_VARS="${OUT_DIR}/OVMF_VARS.fd"
-    if [[ ! -f "${OVMF_VARS}" ]]; then
-        cp "${OVMF_VARS_SRC}" "${OVMF_VARS}"
-    fi
 fi
 
 find_free_port() {
@@ -49,6 +40,24 @@ if [[ -z "${VNC_PORT}" ]]; then
     VNC_PORT="$(find_free_port 5900)"
 fi
 VNC_DISPLAY="$((VNC_PORT - 5900))"
+
+caller_managed_ovmf=0
+if [[ -n "${OVMF_VARS_PATH}" ]]; then
+    OVMF_VARS="${OVMF_VARS_PATH}"
+    if [[ "${SNAPSHOT}" == "1" || ! -f "${OVMF_VARS}" ]]; then
+        cp "${OVMF_VARS_SRC}" "${OVMF_VARS}"
+    fi
+    caller_managed_ovmf=1
+elif [[ "${SNAPSHOT}" == "1" ]]; then
+    OVMF_VARS="$(mktemp -p /var/tmp gelatinous-ovmf-vars.XXXXXX.fd)"
+    cp "${OVMF_VARS_SRC}" "${OVMF_VARS}"
+else
+    OVMF_VARS="${OUT_DIR}/OVMF_VARS.fd"
+    if [[ ! -f "${OVMF_VARS}" ]]; then
+        cp "${OVMF_VARS_SRC}" "${OVMF_VARS}"
+    fi
+    caller_managed_ovmf=1
+fi
 
 qemu_args=(
     -machine q35,accel=kvm
@@ -85,4 +94,22 @@ else
 fi
 
 echo "Starting QEMU VM: disk=${DISK_ABS} ssh=127.0.0.1:${SSH_PORT} vnc=127.0.0.1:${VNC_PORT} snapshot=${SNAPSHOT}"
-qemu-system-x86_64 "${qemu_args[@]}"
+
+if [[ "${caller_managed_ovmf}" == "1" ]]; then
+    exec qemu-system-x86_64 "${qemu_args[@]}"
+fi
+
+QEMU_PID=""
+cleanup() {
+    set +e
+    if [[ -n "${QEMU_PID}" ]] && kill -0 "${QEMU_PID}" 2>/dev/null; then
+        kill "${QEMU_PID}" 2>/dev/null || true
+        wait "${QEMU_PID}" 2>/dev/null || true
+    fi
+    rm -f "${OVMF_VARS}"
+}
+trap cleanup EXIT INT TERM
+
+qemu-system-x86_64 "${qemu_args[@]}" &
+QEMU_PID=$!
+wait "${QEMU_PID}"

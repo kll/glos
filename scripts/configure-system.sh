@@ -10,15 +10,6 @@ if [[ "${ENABLE_SSHD:-0}" == "1" ]]; then
 fi
 
 systemctl preset-all
-
-# Mask Hummingbird's serial-getty@ttyS0 (triggered by base console=ttyS0 karg)
-# in both /etc and /usr/lib so it does not spam EIO on desktop hardware.
-# Run after preset-all so preset-all does not remove the /etc mask symlink.
-systemctl mask serial-getty@ttyS0.service
-ln -sf /dev/null /usr/lib/systemd/system/serial-getty@ttyS0.service
-rm -f /usr/lib/systemd/system/*.wants/serial-getty@ttyS0.service \
-      /etc/systemd/system/*.wants/serial-getty@ttyS0.service
-
 systemctl set-default graphical.target
 
 # Verify system preset results.
@@ -39,11 +30,9 @@ for unit in "${required_enabled[@]}"; do
     fi
 done
 
-if greetd_state="$(systemctl is-enabled greetd.service 2>/dev/null)"; then
-    if [[ "${greetd_state}" == "enabled" ]]; then
-        echo "ERROR: greetd.service must stay disabled (cosmic-greeter.service runs greetd)" >&2
-        exit 1
-    fi
+if [[ "$(systemctl is-enabled greetd.service 2>/dev/null || true)" == "enabled" ]]; then
+    echo "ERROR: greetd.service must stay disabled (cosmic-greeter.service runs greetd)" >&2
+    exit 1
 fi
 
 dm_target="$(readlink -f /etc/systemd/system/display-manager.service || true)"
@@ -52,9 +41,21 @@ if [[ "${dm_target}" != "/usr/lib/systemd/system/cosmic-greeter.service" ]]; the
     exit 1
 fi
 
-# Enable core desktop user units globally (overrides Hummingbird 99-default-disable).
-for unit in pipewire.socket pipewire-pulse.socket wireplumber.service xdg-user-dirs.service; do
-    systemctl --global enable "${unit}"
+# Apply desktop user presets (overrides Hummingbird 99-default-disable).
+systemctl --global preset-all
+required_user_links=(
+    sockets.target.wants/pipewire.socket
+    sockets.target.wants/pipewire-pulse.socket
+    pipewire.service.wants/wireplumber.service
+    graphical-session-pre.target.wants/xdg-user-dirs.service
+    sockets.target.wants/dbus.socket
+    dbus.service
+)
+for rel in "${required_user_links[@]}"; do
+    if [[ ! -L "/etc/systemd/user/${rel}" ]]; then
+        echo "ERROR: expected global user unit symlink /etc/systemd/user/${rel}" >&2
+        exit 1
+    fi
 done
 
 # Verify EFI boot chain under /usr/lib/efi (shim and package-owned GRUB must share EFI vendor).

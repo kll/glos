@@ -1,0 +1,11 @@
+.git
+output
+*.raw
+*.qcow2
+*.oci.tar
+.cache
+docs
+README.md
+AGENTS.md
+Justfile
+.gitlab-ci.yml

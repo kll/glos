@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${REPO_ROOT}"
+
 IMAGE_NAME="${IMAGE_NAME:-localhost/gelatinous-cosmic}"
 IMAGE_TAG="${IMAGE_TAG:-dev}"
 ENABLE_SSHD="${ENABLE_SSHD:-0}"
 VERSION="${VERSION:-${IMAGE_TAG}-$(date -u +%Y%m%d)}"
-SHA_HEAD="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+SHA_HEAD="$(git describe --always --dirty --abbrev=40 2>/dev/null || echo unknown)"
 IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 REF="${IMAGE_NAME}:${IMAGE_TAG}"
 
