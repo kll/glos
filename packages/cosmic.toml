@@ -1,0 +1,50 @@
+# Milestone 1 minimal COSMIC desktop package manifest on top of Fedora Hummingbird.
+# Parsed by scripts/install-packages.sh using Python stdlib tomllib.
+
+[cosmic]
+packages = [
+    "cosmic-session",
+    "cosmic-wallpapers",
+]
+
+[display_manager]
+packages = [
+    "cosmic-greeter",
+    "greetd",
+    "greetd-selinux",
+]
+
+[graphics]
+packages = [
+    "mesa-dri-drivers",
+    "mesa-vulkan-drivers",
+    "mesa-libEGL",
+    "mesa-libGL",
+    "mesa-libgbm",
+    "xorg-x11-server-Xwayland",
+]
+
+[desktop_plumbing]
+packages = [
+    "glibc-all-langpacks",
+    "accountsservice",
+    "power-profiles-daemon",
+    "pipewire",
+    "pipewire-pulseaudio",
+    "wireplumber",
+    "upower",
+    "bluez",
+    "systemd-resolved",
+    "xdg-desktop-portal-gtk",
+]
+# Note: Hummingbird os-minimal ships shadow-utils which already provides passwd.
+
+# Verified absent after installation: avoid GNOME Shell/Mutter/GDM and rpm-ostree.
+[forbidden]
+packages = [
+    "gnome-shell",
+    "mutter",
+    "gdm",
+    "xdg-desktop-portal-gnome",
+    "rpm-ostree",
+]

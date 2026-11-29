@@ -1,0 +1,6 @@
+# Override Hummingbird's server kargs (which append console=ttyS0,115200n8
+# last, hijacking /dev/console and spawning serial-getty@ttyS0 on desktops).
+# Local VM test disks re-add console=ttyS0,115200n8 via `bootc install --karg`.
+kargs = [
+  "console=tty1",
+]

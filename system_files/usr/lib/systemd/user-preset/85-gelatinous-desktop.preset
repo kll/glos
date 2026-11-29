@@ -1,0 +1,6 @@
+# Gelatinous OS desktop user presets, outranking Hummingbird's
+# 90-default-user.preset and 99-default-disable.preset.
+enable pipewire.socket
+enable pipewire-pulse.socket
+enable wireplumber.service
+enable xdg-user-dirs.service

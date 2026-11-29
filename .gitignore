@@ -1,0 +1,5 @@
+output/
+*.raw
+*.qcow2
+*.oci.tar
+.cache/
