@@ -1,0 +1,27 @@
+# Build-only Fedora 44 repositories for Milestone 1 COSMIC dependency mapping.
+# Bind-mounted exclusively during Containerfile package installation; never
+# shipped in the runtime image. priority=90 ensures Hummingbird (priority=10)
+# packages always take precedence.
+[fedora-44]
+name=Fedora 44 - $basearch
+baseurl=https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Everything/$basearch/os/
+enabled=1
+metadata_expire=6h
+repo_gpgcheck=0
+type=rpm
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary
+priority=90
+skip_if_unavailable=False
+
+[fedora-44-updates]
+name=Fedora 44 - $basearch - Updates
+baseurl=https://dl.fedoraproject.org/pub/fedora/linux/updates/44/Everything/$basearch/
+enabled=1
+metadata_expire=6h
+repo_gpgcheck=0
+type=rpm
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary
+priority=90
+skip_if_unavailable=False
