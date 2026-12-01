@@ -9,6 +9,14 @@ if [[ "${ENABLE_SSHD:-0}" == "1" ]]; then
         /usr/lib/systemd/system-preset/85-gelatinous-desktop.preset
 fi
 
+# Mask bootc's background updater in /usr/lib as well as /etc so updates stay
+# under uupd even across 3-way /etc merges.
+ln -sf /dev/null /usr/lib/systemd/system/bootc-fetch-apply-updates.timer
+ln -sf /dev/null /usr/lib/systemd/system/bootc-fetch-apply-updates.service
+rm -f /usr/lib/systemd/system/*.wants/bootc-fetch-apply-updates.* \
+      /etc/systemd/system/*.wants/bootc-fetch-apply-updates.*
+systemctl mask bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service
+
 systemctl preset-all
 systemctl set-default graphical.target
 
@@ -21,6 +29,8 @@ required_enabled=(
     upower.service
     systemd-resolved.service
     NetworkManager.service
+    brew-setup.service
+    uupd.timer
 )
 for unit in "${required_enabled[@]}"; do
     state="$(systemctl is-enabled "${unit}" || true)"
@@ -30,10 +40,35 @@ for unit in "${required_enabled[@]}"; do
     fi
 done
 
-if [[ "$(systemctl is-enabled greetd.service 2>/dev/null || true)" == "enabled" ]]; then
-    echo "ERROR: greetd.service must stay disabled (cosmic-greeter.service runs greetd)" >&2
-    exit 1
-fi
+required_disabled=(
+    greetd.service
+    brew-update.timer
+    brew-upgrade.timer
+    flatpak-add-fedora-repos.service
+)
+for unit in "${required_disabled[@]}"; do
+    state="$(systemctl is-enabled "${unit}" 2>/dev/null || true)"
+    if [[ "${state}" == "enabled" ]]; then
+        echo "ERROR: expected ${unit} not to be enabled, got '${state}'" >&2
+        exit 1
+    fi
+done
+
+for unit in bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service; do
+    state="$(systemctl is-enabled "${unit}" 2>/dev/null || true)"
+    if [[ "${state}" != "masked" ]]; then
+        echo "ERROR: expected ${unit} to be masked, got '${state}'" >&2
+        exit 1
+    fi
+done
+
+# Verify base desktop tooling (Homebrew archive, UID guard, Flathub remote, uupd, ujust).
+test -f /usr/share/homebrew.tar.zst
+grep -q 'id -u.*-ge 1000' /etc/profile.d/brew.sh
+test -f /etc/flatpak/remotes.d/flathub.flatpakrepo
+grep -qx 'DeployCollectionID=org.flathub.Stable' /etc/flatpak/remotes.d/flathub.flatpakrepo
+uupd --version >/dev/null
+ujust --list >/dev/null
 
 dm_target="$(readlink -f /etc/systemd/system/display-manager.service || true)"
 if [[ "${dm_target}" != "/usr/lib/systemd/system/cosmic-greeter.service" ]]; then
@@ -121,5 +156,6 @@ check_ctx() {
 
 check_ctx dir /var/home home_root_t
 check_ctx dir /var/home/someone user_home_dir_t
+check_ctx dir /var/home/linuxbrew user_home_dir_t
 check_ctx any /usr/bin/greetd xdm_exec_t
 check_ctx any /var/lib/cosmic-greeter xdm_var_lib_t

@@ -31,7 +31,7 @@ for section in sections:
 PY
 }
 
-pkg_list_raw="$(parse_manifest_section cosmic display_manager graphics desktop_plumbing)"
+pkg_list_raw="$(parse_manifest_section cosmic display_manager graphics desktop_plumbing cli_tools firmware)"
 mapfile -t packages <<<"${pkg_list_raw}"
 
 forbidden_raw="$(parse_manifest_section forbidden)"
@@ -68,6 +68,20 @@ for pkg in "${forbidden[@]}"; do
 done
 if [[ ${#present_forbidden[@]} -gt 0 ]]; then
     echo "ERROR: forbidden packages were installed: ${present_forbidden[*]}" >&2
+    exit 1
+fi
+
+# Guard against multilib or repo priority bugs silently replacing Hummingbird
+# core packages with Fedora 44 builds.
+for core_pkg in systemd glibc; do
+    core_rel="$(rpm -q --qf '%{RELEASE}\n' "${core_pkg}" | sort -u)"
+    if [[ "${core_rel}" != *".hum1"* ]]; then
+        echo "ERROR: ${core_pkg} release '${core_rel}' is not a Hummingbird (.hum1) build" >&2
+        exit 1
+    fi
+done
+if ! rpm -q --quiet podman; then
+    echo "ERROR: expected podman from Hummingbird base to remain installed" >&2
     exit 1
 fi
 

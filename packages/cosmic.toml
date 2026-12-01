@@ -1,10 +1,14 @@
-# Milestone 1 minimal COSMIC desktop package manifest on top of Fedora Hummingbird.
+# Milestone 2A common COSMIC desktop package manifest on top of Fedora Hummingbird.
 # Parsed by scripts/install-packages.sh using Python stdlib tomllib.
 
 [cosmic]
 packages = [
     "cosmic-session",
     "cosmic-wallpapers",
+    "cosmic-edit",
+    "cosmic-player",
+    "cosmic-store",
+    "cosmic-monitor",
 ]
 
 [display_manager]
@@ -36,8 +40,58 @@ packages = [
     "bluez",
     "systemd-resolved",
     "xdg-desktop-portal-gtk",
+    "btrfs-progs",
+    "flatpak",
+    "flatpak-spawn",
+    "distrobox",
+    "gvfs",
+    "gvfs-mtp",
+    "gvfs-afc",
+    "gvfs-gphoto2",
+    "gvfs-smb",
+    "gvfs-nfs",
+    "udisks2",
+    "libblockdev-btrfs",
 ]
-# Note: Hummingbird os-minimal ships shadow-utils which already provides passwd.
+# Note: Hummingbird os-minimal ships shadow-utils (passwd) and podman.
+
+[cli_tools]
+packages = [
+    "just",
+    "gum",
+    "fzf",
+    "git-core",
+]
+
+[firmware]
+# With install_weak_deps=False, linux-firmware only requires linux-firmware-whence;
+# list all 13 split Recommends plus Intel/audio/camera/Wi-Fi extras explicitly.
+packages = [
+    "linux-firmware",
+    "amd-gpu-firmware",
+    "amd-ucode-firmware",
+    "atheros-firmware",
+    "brcmfmac-firmware",
+    "cirrus-audio-firmware",
+    "intel-audio-firmware",
+    "intel-gpu-firmware",
+    "mt7xxx-firmware",
+    "nvidia-gpu-firmware",
+    "nxpwireless-firmware",
+    "qcom-wwan-firmware",
+    "realtek-firmware",
+    "tiwilink-firmware",
+    "iwlwifi-dvm-firmware",
+    "iwlwifi-mvm-firmware",
+    "iwlwifi-mld-firmware",
+    "iwlegacy-firmware",
+    "alsa-sof-firmware",
+    "alsa-firmware",
+    "alsa-tools-firmware",
+    "intel-vsc-firmware",
+    "libertas-firmware",
+    "microcode_ctl",
+]
 
 # Verified absent after installation: avoid GNOME Shell/Mutter/GDM and rpm-ostree.
 [forbidden]

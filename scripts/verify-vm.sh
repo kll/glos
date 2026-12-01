@@ -293,19 +293,72 @@ if [[ "${sys_state}" != "running" ]]; then
     exit 1
 fi
 
-echo "=== 2. Checking SELinux, bootc status, and kargs ==="
+echo "=== 2. Checking SELinux, btrfs composefs, bootc status, and kernel ==="
 selinux_mode="$(ssh_vm 'getenforce')"
 echo "SELinux mode: ${selinux_mode}"
 [[ "${selinux_mode}" == "Enforcing" ]] || { echo "ERROR: SELinux is not Enforcing" >&2; exit 1; }
+sysroot_fs="$(ssh_vm 'findmnt -nvo FSTYPE /sysroot')"
+echo "/sysroot filesystem: ${sysroot_fs}"
+[[ "${sysroot_fs}" == "btrfs" ]] || { echo "ERROR: expected /sysroot to be btrfs, got '${sysroot_fs}'" >&2; exit 1; }
+kver="$(ssh_vm 'uname -r')"
+echo "Kernel release: ${kver}"
+if [[ "$(printf '7.3.6\n%s\n' "${kver%%-*}" | sort -V | head -n1)" != "7.3.6" ]]; then
+    echo "ERROR: kernel ${kver} is older than 7.3.6 (btrfs fs-verity fix required)" >&2
+    exit 1
+fi
+fsverity_errs="$(ssh_vm 'journalctl -b --no-pager | grep -iE "FILE CORRUPTED|fs-verity.*error|fsverity.*error" || true')"
+if [[ -n "${fsverity_errs}" ]]; then
+    echo "ERROR: btrfs fs-verity corruption errors observed in journal:" >&2
+    echo "${fsverity_errs}" >&2
+    exit 1
+fi
 ssh_vm 'bootc status'
 
-echo "=== 3. Checking cosmic-greeter, greetd, and resolved ==="
-for unit in cosmic-greeter.service cosmic-greeter-daemon.service accounts-daemon.service power-profiles-daemon.service systemd-resolved.service NetworkManager.service; do
+echo "=== 3. Checking cosmic-greeter, resolved, uupd, brew, flatpak, and firmware ==="
+for unit in cosmic-greeter.service cosmic-greeter-daemon.service accounts-daemon.service power-profiles-daemon.service systemd-resolved.service NetworkManager.service uupd.timer; do
     active="$(ssh_vm "systemctl is-active ${unit}" || true)"
     echo "  ${unit}: ${active}"
     [[ "${active}" == "active" ]] || { echo "ERROR: ${unit} not active (got '${active}')" >&2; exit 1; }
 done
 ssh_vm 'resolvectl status >/dev/null' || { echo "ERROR: resolvectl status failed" >&2; exit 1; }
+
+uupd_ver="$(ssh_vm 'uupd --version')"
+echo "uupd: ${uupd_ver}"
+[[ "${uupd_ver}" == "uupd version 1.5.9" ]] || { echo "ERROR: unexpected uupd version '${uupd_ver}'" >&2; exit 1; }
+bootc_timer_state="$(ssh_vm 'systemctl is-enabled bootc-fetch-apply-updates.timer 2>/dev/null || true')"
+[[ "${bootc_timer_state}" == "masked" ]] || { echo "ERROR: expected bootc-fetch-apply-updates.timer to be masked, got '${bootc_timer_state}'" >&2; exit 1; }
+for disabled_unit in brew-update.timer brew-upgrade.timer flatpak-add-fedora-repos.service; do
+    en_state="$(ssh_vm "systemctl is-enabled ${disabled_unit} 2>/dev/null || true")"
+    act_state="$(ssh_vm "systemctl is-active ${disabled_unit} 2>/dev/null || true")"
+    if [[ "${en_state}" == "enabled" || "${act_state}" == "active" ]]; then
+        echo "ERROR: ${disabled_unit} should be disabled/inactive (enabled='${en_state}', active='${act_state}')" >&2
+        exit 1
+    fi
+done
+
+brew_result="$(ssh_vm 'systemctl show -p Result --value brew-setup.service')"
+echo "brew-setup.service result: ${brew_result}"
+[[ "${brew_result}" == "success" ]] || { echo "ERROR: brew-setup.service did not succeed (got '${brew_result}')" >&2; exit 1; }
+brew_owner="$(ssh_vm 'stat -c "%u:%g" /home/linuxbrew/.linuxbrew/bin/brew')"
+[[ "${brew_owner}" == "1000:1000" ]] || { echo "ERROR: unexpected brew owner '${brew_owner}', expected 1000:1000" >&2; exit 1; }
+brew_ctx="$(ssh_vm 'ls -dZ /var/home/linuxbrew /var/home/linuxbrew/.linuxbrew/Homebrew/bin/brew')"
+echo "${brew_ctx}"
+grep -q ':user_home_dir_t:' <<<"${brew_ctx}" || { echo "ERROR: /var/home/linuxbrew missing user_home_dir_t" >&2; exit 1; }
+grep -q ':user_home_t:' <<<"${brew_ctx}" || { echo "ERROR: /var/home/linuxbrew/.linuxbrew/Homebrew/bin/brew missing user_home_t" >&2; exit 1; }
+
+flatpak_remotes="$(ssh_vm 'flatpak remotes --system --columns=name')"
+echo "Flatpak system remotes: ${flatpak_remotes}"
+grep -qx 'flathub' <<<"${flatpak_remotes}" || { echo "ERROR: flathub remote missing" >&2; exit 1; }
+if grep -qx 'fedora' <<<"${flatpak_remotes}"; then
+    echo "ERROR: unexpected fedora flatpak remote configured" >&2
+    exit 1
+fi
+
+ssh_vm 'rpm -q cosmic-edit cosmic-player cosmic-store cosmic-monitor cosmic-files cosmic-settings cosmic-term btrfs-progs'
+ssh_vm 'test -d /usr/lib/firmware/amdgpu && compgen -G "/usr/lib/firmware/iwlwifi-*" >/dev/null' || {
+    echo "ERROR: expected hardware firmware missing under /usr/lib/firmware" >&2
+    exit 1
+}
 
 for _ in $(seq 1 15); do
     if ssh_vm 'pgrep -x greetd >/dev/null && pgrep -x cosmic-comp >/dev/null && pgrep -x cosmic-greeter >/dev/null'; then
@@ -336,6 +389,8 @@ ppm_to_png_and_check "${OUT_DIR}/greeter.ppm" "${OUT_DIR}/greeter.png" "greeter"
 
 echo "=== 5. Creating test user & testing COSMIC session login ==="
 ssh_vm 'useradd -m -G wheel cosmic && echo "cosmic:cosmic" | chpasswd && ls -ldZ /var/home /var/home/cosmic'
+cosmic_uid="$(ssh_vm 'id -u cosmic')"
+[[ "${cosmic_uid}" == "1000" ]] || { echo "ERROR: expected test user cosmic to have UID 1000 for Homebrew, got '${cosmic_uid}'" >&2; exit 1; }
 home_ctx="$(ssh_vm 'ls -dZ /var/home /var/home/cosmic')"
 echo "${home_ctx}"
 grep -q ':home_root_t:' <<<"${home_ctx}" || { echo "ERROR: /var/home missing home_root_t" >&2; exit 1; }
@@ -412,7 +467,28 @@ if pct < 10.0:
     sys.exit("ERROR: desktop screenshot does not meaningfully differ from greeter screenshot")
 PY
 
-echo "=== 6. Checking post-login SELinux AVC denials & failed units ==="
+echo "=== 6. Checking user-facing tools (brew, ujust, distrobox, rootless podman) ==="
+brew_ver="$(ssh_vm 'su - cosmic -c "brew --version"')"
+echo "${brew_ver}"
+grep -q '^Homebrew ' <<<"${brew_ver}" || { echo "ERROR: unexpected brew --version output: ${brew_ver}" >&2; exit 1; }
+
+ujust_list="$(ssh_vm 'su - cosmic -c "ujust --list"')"
+echo "${ujust_list}"
+for recipe in update toggle-updates clean-system bios; do
+    grep -qE "(^|[[:space:]])${recipe}([[:space:]]|\$)" <<<"${ujust_list}" || {
+        echo "ERROR: ujust --list missing recipe '${recipe}'" >&2
+        exit 1
+    }
+done
+
+container_check="$(ssh_vm 'su - cosmic -c "export XDG_RUNTIME_DIR=/run/user/1000; distrobox --version && podman --version && podman info --format \"rootless={{.Host.Security.Rootless}}\""')"
+echo "${container_check}"
+grep -qx 'rootless=true' <<<"${container_check}" || {
+    echo "ERROR: expected rootless podman info to report rootless=true" >&2
+    exit 1
+}
+
+echo "=== 7. Checking post-login SELinux AVC denials & failed units ==="
 post_avcs="$(ssh_vm 'journalctl -b --no-pager | grep -E "avc:\s+denied" || true')"
 if [[ -n "${post_avcs}" ]]; then
     echo "ERROR: AVC denials after login:" >&2
