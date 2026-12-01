@@ -24,3 +24,7 @@
 
 - Fedora Hummingbird and `projectbluefin/utah` are pre-alpha and move fast. Verify current `projectbluefin/utah`, Hummingbird, `bootc`, and COSMIC packaging conventions against upstream before assuming from memory.
 - Prefer short inline comments in `Containerfile`, `Justfile`, and scripts to explain non-obvious workarounds or upstream issues. Only add standalone docs in `docs/` when a topic needs longer explanation.
+
+# Git & Merge Requests
+
+- Before the first `git push` or opening an MR, check `git branch --show-current`. If the branch still has a generic or exploratory auto-generated name (e.g., from an initial planning prompt) that does not describe the actual changes, rename it locally (`git branch -m <old> <new>`) to a short, descriptive slug (such as `t3/milestone-2a`) before pushing or creating the MR.
