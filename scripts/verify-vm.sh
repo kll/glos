@@ -322,9 +322,12 @@ for unit in cosmic-greeter.service cosmic-greeter-daemon.service accounts-daemon
 done
 ssh_vm 'resolvectl status >/dev/null' || { echo "ERROR: resolvectl status failed" >&2; exit 1; }
 
+expected_uupd_ver="${UUPD_VERSION:-$(sed -nE 's/^ARG UUPD_VERSION=v?(.+)$/\1/p' "${REPO_ROOT}/Containerfile" | head -n1)}"
+[[ -n "${expected_uupd_ver}" ]] || { echo "ERROR: could not determine UUPD_VERSION from Containerfile" >&2; exit 1; }
+expected_uupd_ver="${expected_uupd_ver#v}"
 uupd_ver="$(ssh_vm 'uupd --version')"
 echo "uupd: ${uupd_ver}"
-[[ "${uupd_ver}" == "uupd version 1.5.9" ]] || { echo "ERROR: unexpected uupd version '${uupd_ver}'" >&2; exit 1; }
+[[ "${uupd_ver}" == "uupd version ${expected_uupd_ver}" ]] || { echo "ERROR: unexpected uupd version '${uupd_ver}', expected 'uupd version ${expected_uupd_ver}'" >&2; exit 1; }
 bootc_timer_state="$(ssh_vm 'systemctl is-enabled bootc-fetch-apply-updates.timer 2>/dev/null || true')"
 [[ "${bootc_timer_state}" == "masked" ]] || { echo "ERROR: expected bootc-fetch-apply-updates.timer to be masked, got '${bootc_timer_state}'" >&2; exit 1; }
 for disabled_unit in brew-update.timer brew-upgrade.timer flatpak-add-fedora-repos.service; do
@@ -341,10 +344,12 @@ echo "brew-setup.service result: ${brew_result}"
 [[ "${brew_result}" == "success" ]] || { echo "ERROR: brew-setup.service did not succeed (got '${brew_result}')" >&2; exit 1; }
 brew_owner="$(ssh_vm 'stat -c "%u:%g" /home/linuxbrew/.linuxbrew/bin/brew')"
 [[ "${brew_owner}" == "1000:1000" ]] || { echo "ERROR: unexpected brew owner '${brew_owner}', expected 1000:1000" >&2; exit 1; }
-brew_ctx="$(ssh_vm 'ls -dZ /var/home/linuxbrew /var/home/linuxbrew/.linuxbrew/Homebrew/bin/brew')"
-echo "${brew_ctx}"
-grep -q ':user_home_dir_t:' <<<"${brew_ctx}" || { echo "ERROR: /var/home/linuxbrew missing user_home_dir_t" >&2; exit 1; }
-grep -q ':user_home_t:' <<<"${brew_ctx}" || { echo "ERROR: /var/home/linuxbrew/.linuxbrew/Homebrew/bin/brew missing user_home_t" >&2; exit 1; }
+brew_dir_ctx="$(ssh_vm 'ls -dZ /var/home/linuxbrew')"
+brew_bin_ctx="$(ssh_vm 'ls -dZ /var/home/linuxbrew/.linuxbrew/Homebrew/bin/brew')"
+echo "${brew_dir_ctx}"
+echo "${brew_bin_ctx}"
+grep -q ':user_home_dir_t:' <<<"${brew_dir_ctx}" || { echo "ERROR: /var/home/linuxbrew missing user_home_dir_t" >&2; exit 1; }
+grep -q ':user_home_t:' <<<"${brew_bin_ctx}" || { echo "ERROR: /var/home/linuxbrew/.linuxbrew/Homebrew/bin/brew missing user_home_t" >&2; exit 1; }
 
 flatpak_remotes="$(ssh_vm 'flatpak remotes --system --columns=name')"
 echo "Flatpak system remotes: ${flatpak_remotes}"
@@ -391,10 +396,12 @@ echo "=== 5. Creating test user & testing COSMIC session login ==="
 ssh_vm 'useradd -m -G wheel cosmic && echo "cosmic:cosmic" | chpasswd && ls -ldZ /var/home /var/home/cosmic'
 cosmic_uid="$(ssh_vm 'id -u cosmic')"
 [[ "${cosmic_uid}" == "1000" ]] || { echo "ERROR: expected test user cosmic to have UID 1000 for Homebrew, got '${cosmic_uid}'" >&2; exit 1; }
-home_ctx="$(ssh_vm 'ls -dZ /var/home /var/home/cosmic')"
-echo "${home_ctx}"
-grep -q ':home_root_t:' <<<"${home_ctx}" || { echo "ERROR: /var/home missing home_root_t" >&2; exit 1; }
-grep -q ':user_home_dir_t:' <<<"${home_ctx}" || { echo "ERROR: /var/home/cosmic missing user_home_dir_t" >&2; exit 1; }
+var_home_ctx="$(ssh_vm 'ls -dZ /var/home')"
+cosmic_home_ctx="$(ssh_vm 'ls -dZ /var/home/cosmic')"
+echo "${var_home_ctx}"
+echo "${cosmic_home_ctx}"
+grep -q ':home_root_t:' <<<"${var_home_ctx}" || { echo "ERROR: /var/home missing home_root_t" >&2; exit 1; }
+grep -q ':user_home_dir_t:' <<<"${cosmic_home_ctx}" || { echo "ERROR: /var/home/cosmic missing user_home_dir_t" >&2; exit 1; }
 
 ssh_vm 'systemctl restart cosmic-greeter.service'
 for _ in $(seq 1 20); do
@@ -468,13 +475,29 @@ if pct < 10.0:
 PY
 
 echo "=== 6. Checking user-facing tools (brew, ujust, distrobox, rootless podman) ==="
-brew_ver="$(ssh_vm 'su - cosmic -c "brew --version"')"
+ssh_vm 'sudo -i bash -lic "test -z \"\${HOMEBREW_PREFIX:-}\" && test -z \"\${BREW_BASH_COMPLETION:-}\""' || {
+    echo "ERROR: interactive root shell unexpectedly loaded Homebrew or brew bash completions" >&2
+    exit 1
+}
+
+brew_ver="$(ssh_vm 'su - cosmic -c "bash -lic '\''command -v brew >/dev/null && test \"\${BREW_BASH_COMPLETION:-}\" = 1 && brew --version'\''"')"
 echo "${brew_ver}"
 grep -q '^Homebrew ' <<<"${brew_ver}" || { echo "ERROR: unexpected brew --version output: ${brew_ver}" >&2; exit 1; }
 
+ssh_vm 'test -L /home/linuxbrew/.linuxbrew/etc/bash_completion.d/brew' || {
+    echo "ERROR: brew bash completion symlink was not linked by UID 1000" >&2
+    exit 1
+}
+root_brew_files="$(ssh_vm 'find /home/linuxbrew/.linuxbrew -uid 0')"
+if [[ -n "${root_brew_files}" ]]; then
+    echo "ERROR: root-owned files found inside /home/linuxbrew/.linuxbrew:" >&2
+    echo "${root_brew_files}" >&2
+    exit 1
+fi
+
 ujust_list="$(ssh_vm 'su - cosmic -c "ujust --list"')"
 echo "${ujust_list}"
-for recipe in update toggle-updates clean-system bios; do
+for recipe in update toggle-updates clean-system bios status; do
     grep -qE "(^|[[:space:]])${recipe}([[:space:]]|\$)" <<<"${ujust_list}" || {
         echo "ERROR: ujust --list missing recipe '${recipe}'" >&2
         exit 1

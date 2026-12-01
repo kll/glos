@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Drop brew image's 01-homebrew.preset so 85-gelatinous-desktop.preset owns
+# brew-setup.service and keeps brew-update/brew-upgrade timers disabled.
+rm -f /usr/lib/systemd/system-preset/01-homebrew.preset
+
 # Opt-in SSH for local VM verification only (never enabled by default).
 if [[ "${ENABLE_SSHD:-0}" == "1" ]]; then
     sed -i 's/^disable sshd\.service$/enable sshd.service/' \
@@ -9,16 +13,13 @@ if [[ "${ENABLE_SSHD:-0}" == "1" ]]; then
         /usr/lib/systemd/system-preset/85-gelatinous-desktop.preset
 fi
 
-# Mask bootc's background updater in /usr/lib as well as /etc so updates stay
-# under uupd even across 3-way /etc merges.
-ln -sf /dev/null /usr/lib/systemd/system/bootc-fetch-apply-updates.timer
-ln -sf /dev/null /usr/lib/systemd/system/bootc-fetch-apply-updates.service
-rm -f /usr/lib/systemd/system/*.wants/bootc-fetch-apply-updates.* \
-      /etc/systemd/system/*.wants/bootc-fetch-apply-updates.*
-systemctl mask bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service
-
 systemctl preset-all
 systemctl set-default graphical.target
+
+# Mask bootc's background updater in /etc so updates stay under uupd while keeping
+# /usr/lib/systemd/system/ RPM-owned (rpm -V bootc clean) and preserving unmaskability.
+rm -f /etc/systemd/system/*.wants/bootc-fetch-apply-updates.*
+systemctl mask bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service
 
 # Verify system preset results.
 required_enabled=(
@@ -61,14 +62,120 @@ for unit in bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service; d
         exit 1
     fi
 done
+rpm -V bootc
 
-# Verify base desktop tooling (Homebrew archive, UID guard, Flathub remote, uupd, ujust).
+# Verify base desktop tooling (Homebrew archive, UID guards, Flathub remote, uupd, ujust).
 test -f /usr/share/homebrew.tar.zst
-grep -q 'id -u.*-ge 1000' /etc/profile.d/brew.sh
 test -f /etc/flatpak/remotes.d/flathub.flatpakrepo
 grep -qx 'DeployCollectionID=org.flathub.Stable' /etc/flatpak/remotes.d/flathub.flatpakrepo
 uupd --version >/dev/null
+uupd config-dump >/dev/null
 ujust --list >/dev/null
+ujust toggle-updates cancel
+
+verify_brew_uid_guards() {
+    if [[ -e /var/home/linuxbrew ]]; then
+        echo "ERROR: unexpected /var/home/linuxbrew exists during build" >&2
+        exit 1
+    fi
+
+    local guard_tmp trace_log
+    guard_tmp="$(mktemp -d /tmp/brew-guard-test.XXXXXX)"
+    trace_log="${guard_tmp}/trace.log"
+    cleanup_brew_guard_test() {
+        rm -rf /var/home/linuxbrew "${guard_tmp:-}"
+    }
+    trap cleanup_brew_guard_test RETURN
+
+    chmod 0777 "${guard_tmp}"
+    : > "${trace_log}"
+    chmod 0666 "${trace_log}"
+
+    mkdir -p /var/home/linuxbrew/.linuxbrew/bin \
+        /var/home/linuxbrew/.linuxbrew/etc/bash_completion.d \
+        /var/home/linuxbrew/.linuxbrew/Homebrew/completions/bash
+    chmod 0755 /var/home /var/home/linuxbrew /var/home/linuxbrew/.linuxbrew \
+        /var/home/linuxbrew/.linuxbrew/bin /var/home/linuxbrew/.linuxbrew/etc \
+        /var/home/linuxbrew/.linuxbrew/etc/bash_completion.d \
+        /var/home/linuxbrew/.linuxbrew/Homebrew \
+        /var/home/linuxbrew/.linuxbrew/Homebrew/completions \
+        /var/home/linuxbrew/.linuxbrew/Homebrew/completions/bash
+    : > /var/home/linuxbrew/.linuxbrew/Homebrew/completions/bash/brew
+    chmod 0644 /var/home/linuxbrew/.linuxbrew/Homebrew/completions/bash/brew
+
+    cat > /var/home/linuxbrew/.linuxbrew/bin/brew <<EOF
+#!/usr/bin/env bash
+printf 'brew:%s:%s\n' "\$(id -u)" "\$*" >> "${trace_log}"
+case "\${1:-}" in
+    shellenv)
+        echo 'export HOMEBREW_PREFIX="/home/linuxbrew/.linuxbrew"'
+        echo 'export PATH="/home/linuxbrew/.linuxbrew/bin:\$PATH"'
+        ;;
+    completions)
+        if [[ "\${2:-}" == "link" ]]; then
+            ln -sf /home/linuxbrew/.linuxbrew/Homebrew/completions/bash/brew /home/linuxbrew/.linuxbrew/etc/bash_completion.d/brew
+        fi
+        ;;
+esac
+EOF
+    chmod 0755 /var/home/linuxbrew/.linuxbrew/bin/brew
+
+    cat > /var/home/linuxbrew/.linuxbrew/etc/bash_completion.d/probe.sh <<EOF
+printf 'comp:%s\n' "\$(id -u)" >> "${trace_log}"
+EOF
+    chmod 0644 /var/home/linuxbrew/.linuxbrew/etc/bash_completion.d/probe.sh
+    chown -R 1000:1000 /var/home/linuxbrew
+
+    # UID 0 (root) and UID 65534 (nobody) must never invoke brew or source completions.
+    # Set PS1 inside bash -c because non-interactive bash clears inherited PS1 on startup.
+    env -i PATH=/usr/bin:/usr/sbin /bin/sh -c '. /etc/profile.d/brew.sh && test -z "${HOMEBREW_PREFIX:-}"'
+    env -i PATH=/usr/bin:/usr/sbin /bin/bash -c 'PS1="$ "; . /etc/profile.d/brew-bash-completion.sh && test -z "${BREW_BASH_COMPLETION:-}"'
+    setpriv --reuid=65534 --regid=65534 --clear-groups env -i PATH=/usr/bin:/usr/sbin /bin/sh -c '. /etc/profile.d/brew.sh && test -z "${HOMEBREW_PREFIX:-}"'
+    setpriv --reuid=65534 --regid=65534 --clear-groups env -i PATH=/usr/bin:/usr/sbin /bin/bash -c 'PS1="$ "; . /etc/profile.d/brew-bash-completion.sh && test -z "${BREW_BASH_COMPLETION:-}"'
+    if [[ -s "${trace_log}" ]]; then
+        echo "ERROR: root/nobody triggered Homebrew profile hooks:" >&2
+        cat "${trace_log}" >&2
+        exit 1
+    fi
+
+    # Non-owner human UID 1001 gets PATH + completions sourced, without running completions link.
+    setpriv --reuid=1001 --regid=1001 --clear-groups env -i PATH=/usr/bin:/usr/sbin /bin/sh -c '
+        . /etc/profile.d/brew.sh
+        test "${HOMEBREW_PREFIX:-}" = "/home/linuxbrew/.linuxbrew"
+        case ":${PATH}:" in
+            *":/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:"*) ;;
+            *) exit 1 ;;
+        esac
+    '
+    setpriv --reuid=1001 --regid=1001 --clear-groups env -i PATH=/usr/bin:/usr/sbin /bin/bash -c '
+        PS1="$ "
+        . /etc/profile.d/brew-bash-completion.sh
+        test "${BREW_BASH_COMPLETION:-}" = "1"
+    '
+    grep -qx 'comp:1001' "${trace_log}"
+    if grep -q 'completions' "${trace_log}"; then
+        echo "ERROR: non-owner UID 1001 unexpectedly invoked brew completions link" >&2
+        exit 1
+    fi
+
+    # Owner human UID 1000 runs brew completions link and sources completions.
+    setpriv --reuid=1000 --regid=1000 --clear-groups env -i PATH=/usr/bin:/usr/sbin /bin/bash -c '
+        PS1="$ "
+        . /etc/profile.d/brew-bash-completion.sh
+        test "${BREW_BASH_COMPLETION:-}" = "1"
+    '
+    grep -qx 'brew:1000:completions link' "${trace_log}"
+    grep -qx 'comp:1000' "${trace_log}"
+    test -L /var/home/linuxbrew/.linuxbrew/etc/bash_completion.d/brew
+
+    trap - RETURN
+    cleanup_brew_guard_test
+    echo "Homebrew UID/owner guard behavioral checks passed (UIDs 0, 65534, 1001, 1000)."
+}
+
+verify_brew_uid_guards
+grep -q -- '-ge 1000' /usr/share/fish/vendor_conf.d/ublue-brew.fish
+grep -q -- '-lt 60000' /usr/share/fish/vendor_conf.d/ublue-brew.fish
 
 dm_target="$(readlink -f /etc/systemd/system/display-manager.service || true)"
 if [[ "${dm_target}" != "/usr/lib/systemd/system/cosmic-greeter.service" ]]; then

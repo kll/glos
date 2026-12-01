@@ -46,6 +46,17 @@ if [[ -z "${forbidden_raw}" || ${#forbidden[@]} -eq 0 ]]; then
     exit 1
 fi
 
+hum_before_file="$(mktemp)"
+hum_after_file="$(mktemp)"
+trap 'rm -f "${hum_before_file}" "${hum_after_file}"' EXIT
+rpm -qa --qf '%{NAME}.%{ARCH}\t%{RELEASE}\n' \
+    | awk -F'\t' '$2 ~ /\.hum[0-9]+(\.|$)/ {print $1}' \
+    | sort -u > "${hum_before_file}"
+if [[ ! -s "${hum_before_file}" ]]; then
+    echo "ERROR: no Hummingbird (.hum*) base packages found before dnf5 install" >&2
+    exit 1
+fi
+
 echo "Installing ${#packages[@]} manifest packages (weak deps and docs disabled)..."
 dnf5 -y install --setopt=install_weak_deps=False --setopt=tsflags=nodocs "${packages[@]}"
 
@@ -71,15 +82,55 @@ if [[ ${#present_forbidden[@]} -gt 0 ]]; then
     exit 1
 fi
 
-# Guard against multilib or repo priority bugs silently replacing Hummingbird
-# core packages with Fedora 44 builds.
-for core_pkg in systemd glibc; do
-    core_rel="$(rpm -q --qf '%{RELEASE}\n' "${core_pkg}" | sort -u)"
-    if [[ "${core_rel}" != *".hum1"* ]]; then
-        echo "ERROR: ${core_pkg} release '${core_rel}' is not a Hummingbird (.hum1) build" >&2
-        exit 1
-    fi
-done
+# Guard against multilib or repo priority bugs silently replacing or removing
+# Hummingbird (.hum*) base packages with Fedora 44 builds.
+rpm -qa --qf '%{NAME}.%{ARCH}\t%{RELEASE}\n' > "${hum_after_file}"
+python3 - "${hum_before_file}" "${hum_after_file}" <<'PY'
+import re
+import sys
+
+hum_re = re.compile(r"\.hum[0-9]+(\.|$)")
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    expected_hum = [line.strip() for line in f if line.strip()]
+
+installed_by_pkg = {}
+installed_by_name = {}
+with open(sys.argv[2], "r", encoding="utf-8") as f:
+    for line in f:
+        line = line.rstrip("\n")
+        if not line:
+            continue
+        pkg, rel = line.split("\t", 1)
+        name = pkg.rsplit(".", 1)[0]
+        installed_by_pkg.setdefault(pkg, []).append(rel)
+        installed_by_name.setdefault(name, []).append((pkg, rel))
+
+errors = []
+for pkg in expected_hum:
+    rels = installed_by_pkg.get(pkg)
+    if not rels:
+        errors.append(f"missing expected Hummingbird package {pkg}")
+        continue
+    bad = [r for r in rels if not hum_re.search(r)]
+    if bad:
+        errors.append(f"{pkg} has non-Hummingbird release(s): {', '.join(bad)}")
+
+for core in ("systemd", "glibc"):
+    entries = installed_by_name.get(core, [])
+    if not entries:
+        errors.append(f"core package {core} is not installed")
+        continue
+    for pkg, rel in entries:
+        if not hum_re.search(rel):
+            errors.append(f"core sibling {pkg} has non-Hummingbird release '{rel}'")
+
+if errors:
+    for err in errors:
+        print(f"ERROR: {err}", file=sys.stderr)
+    sys.exit(1)
+
+print(f"Verified all {len(expected_hum)} Hummingbird base packages retained .hum* releases.")
+PY
 if ! rpm -q --quiet podman; then
     echo "ERROR: expected podman from Hummingbird base to remain installed" >&2
     exit 1

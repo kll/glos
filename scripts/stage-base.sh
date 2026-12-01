@@ -4,7 +4,6 @@ set -euo pipefail
 COMMON_SHARED="${COMMON_SHARED:-/tmp/common-shared}"
 UUPD_VERSION="${UUPD_VERSION:?UUPD_VERSION must be set}"
 UUPD_SHA256="${UUPD_SHA256:?UUPD_SHA256 must be set}"
-FLATHUB_REPO_SHA256="${FLATHUB_REPO_SHA256:?FLATHUB_REPO_SHA256 must be set}"
 
 if [[ ! -d "${COMMON_SHARED}" ]]; then
     echo "ERROR: missing bind-mounted Bluefin common shared tree at ${COMMON_SHARED}" >&2
@@ -23,12 +22,11 @@ install_from_common() {
 }
 
 # Cherry-pick DE-agnostic helpers and generic udev rules from projectbluefin/common
-# (never copy /system_files/bluefin or rechunker-group-fix.service).
+# (never copy /system_files/bluefin, rechunker-group-fix.service, or zsh/luks helpers not wired here).
 install_from_common 0755 usr/bin/ujust
 install_from_common 0644 usr/share/ublue-os/just/ujust-flags
-install_from_common 0644 usr/share/zsh/site-functions/_ujust
-install_from_common 0755 usr/bin/luks-tpm2-autounlock
 
+# Omit 90-apple-superdrive.rules because it invokes /usr/bin/sg_raw (sg3_utils is not installed).
 udev_rules=(
     10-switch.rules
     50-steam-horipad-controller.rules
@@ -38,23 +36,25 @@ udev_rules=(
     70-usb-printer-uaccess.rules
     70-wooting.rules
     88-neutron_hifi_dac.rules
-    90-apple-superdrive.rules
 )
 for rule in "${udev_rules[@]}"; do
     install_from_common 0644 "usr/lib/udev/rules.d/${rule}"
 done
 
-# Drop brew image's 01-homebrew.preset so 85-gelatinous-desktop.preset owns
-# brew-setup.service and keeps brew-update/brew-upgrade timers disabled.
-rm -f /usr/lib/systemd/system-preset/01-homebrew.preset
-
 # Install SHA-256-verified uupd release binary (image-owned per utah#1783).
+arch="$(uname -m)"
+if [[ "${arch}" != "x86_64" ]]; then
+    echo "ERROR: unsupported architecture '${arch}' for pinned x86_64 uupd release ${UUPD_VERSION}" >&2
+    exit 1
+fi
+uupd_tarball="uupd_Linux_${arch}.tar.gz"
+
 mkdir -p /tmp/uupd
 curl --retry 3 --retry-all-errors -fsSL \
-    "https://github.com/ublue-os/uupd/releases/download/${UUPD_VERSION}/uupd_Linux_x86_64.tar.gz" \
-    -o /tmp/uupd/uupd_Linux_x86_64.tar.gz
-echo "${UUPD_SHA256}  /tmp/uupd/uupd_Linux_x86_64.tar.gz" | sha256sum --check --strict
-tar -xzf /tmp/uupd/uupd_Linux_x86_64.tar.gz -C /tmp/uupd
+    "https://github.com/ublue-os/uupd/releases/download/${UUPD_VERSION}/${uupd_tarball}" \
+    -o "/tmp/uupd/${uupd_tarball}"
+echo "${UUPD_SHA256}  /tmp/uupd/${uupd_tarball}" | sha256sum --check --strict
+tar -xzf "/tmp/uupd/${uupd_tarball}" -C /tmp/uupd
 install -Dm0755 /tmp/uupd/uupd /usr/bin/uupd
 rm -rf /tmp/uupd
 
@@ -66,28 +66,7 @@ if [[ "${uupd_ver}" != "${expected_uupd_ver}" ]]; then
 fi
 echo "Installed ${uupd_ver}"
 
-# Install SHA-256-verified Flathub remote descriptor with collection ID.
-install -d -m0755 /etc/flatpak/remotes.d
-curl --retry 3 --retry-all-errors -fsSL \
-    https://dl.flathub.org/repo/flathub.flatpakrepo \
-    -o /tmp/flathub.flatpakrepo
-echo "${FLATHUB_REPO_SHA256}  /tmp/flathub.flatpakrepo" | sha256sum --check --strict
-install -Dm0644 /tmp/flathub.flatpakrepo /etc/flatpak/remotes.d/flathub.flatpakrepo
-rm -f /tmp/flathub.flatpakrepo
-
-if ! grep -q '^DeployCollectionID=' /etc/flatpak/remotes.d/flathub.flatpakrepo; then
-    sed -i '/^\[Flatpak Repo\]$/a DeployCollectionID=org.flathub.Stable' \
-        /etc/flatpak/remotes.d/flathub.flatpakrepo
-fi
-grep -qx 'DeployCollectionID=org.flathub.Stable' /etc/flatpak/remotes.d/flathub.flatpakrepo
-
-# Seed empty /etc/crypttab so dracut's crypt generator does not exit 2 on
-# crypttab-less boots (projectbluefin/utah#590), then rebuild initramfs with
-# btrfs and early CPU microcode.
-if [[ ! -e /etc/crypttab ]]; then
-    : > /etc/crypttab
-fi
-
+# Rebuild initramfs with btrfs and early CPU microcode.
 mapfile -t kvers < <(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V)
 if [[ ${#kvers[@]} -ne 1 ]]; then
     echo "ERROR: expected exactly 1 kernel tree under /usr/lib/modules, found: ${kvers[*]:-none}" >&2

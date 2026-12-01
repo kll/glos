@@ -1,6 +1,5 @@
 [Unit]
 Description=Auto Update System Timer
-Wants=network-online.target
 
 [Timer]
 OnCalendar=*-*-* 04:00:00

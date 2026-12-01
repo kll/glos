@@ -16,22 +16,20 @@ RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fed
     --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
     /tmp/install-packages.sh /tmp/cosmic.toml
 
-# Layer 2: Prebuilt Homebrew distribution (01-homebrew.preset is removed in Layer 4).
-COPY --from=brew /system_files /
-
-# Layer 3: Apply desktop presets, kargs override, locale, tmpfiles, uupd units, ujust recipes, and dracut config.
-COPY system_files/ /
-
-# Layer 4: Stage allowlisted Bluefin common helpers, verified uupd/Flathub assets, and rebuild initramfs with btrfs + microcode.
+# Layer 2: Stage allowlisted Bluefin common helpers, verified uupd binary, and rebuild initramfs with btrfs + microcode.
+# Runs before COPY system_files/ so edits to presets/units/ujust recipes never invalidate uupd download or dracut.
 ARG UUPD_VERSION=v1.5.9
 ARG UUPD_SHA256=b97b2cbf3475874ceb2f3175b2ceb842e49f7011e64419f4e9f8540f53d276a1
-ARG FLATHUB_REPO_SHA256=3371dd250e61d9e1633630073fefda153cd4426f72f4afa0c3373ae2e8fea03a
 RUN --mount=type=bind,from=common,source=/system_files/shared,target=/tmp/common-shared,ro \
+    --mount=type=bind,source=system_files/usr/lib/dracut/dracut.conf.d/50-gelatinous-btrfs.conf,target=/usr/lib/dracut/dracut.conf.d/50-gelatinous-btrfs.conf,ro \
     --mount=type=bind,source=scripts/stage-base.sh,target=/tmp/stage-base.sh,ro \
-    UUPD_VERSION="${UUPD_VERSION}" \
-    UUPD_SHA256="${UUPD_SHA256}" \
-    FLATHUB_REPO_SHA256="${FLATHUB_REPO_SHA256}" \
     /tmp/stage-base.sh
+
+# Layer 3: Prebuilt Homebrew distribution (01-homebrew.preset is removed in Layer 5).
+COPY --from=brew /system_files /
+
+# Layer 4: Apply desktop presets, kargs override, locale, tmpfiles, Flathub remote, uupd units, ujust recipes, brew profile overrides, and dracut config.
+COPY system_files/ /
 
 # Only ENABLE_SSHD affects Layer 5; keep volatile provenance ARGs below Layer 5
 # so VERSION/SHA_HEAD/IMAGE_CREATED changes never invalidate configure/lint cache.
@@ -40,7 +38,7 @@ ARG ENABLE_SSHD=0
 # Layer 5: Configure services, validate EFI/SELinux invariants, clean residue, and gate on bootc lint.
 RUN --mount=type=bind,source=scripts/configure-system.sh,target=/tmp/configure-system.sh,ro \
     --mount=type=bind,source=scripts/clean-stage.sh,target=/tmp/clean-stage.sh,ro \
-    ENABLE_SSHD="${ENABLE_SSHD}" /tmp/configure-system.sh && \
+    /tmp/configure-system.sh && \
     /tmp/clean-stage.sh
 
 ARG VERSION=dev
@@ -48,7 +46,7 @@ ARG SHA_HEAD=unknown
 ARG IMAGE_CREATED=unknown
 
 LABEL org.opencontainers.image.title="Gelatinous OS (COSMIC)"
-LABEL org.opencontainers.image.description="Minimal COSMIC desktop bootc image on Fedora Hummingbird"
+LABEL org.opencontainers.image.description="COSMIC desktop bootc image on Fedora Hummingbird"
 LABEL org.opencontainers.image.source="https://gitlab.com/gelatinous/os"
 LABEL org.opencontainers.image.version="${VERSION}"
 LABEL org.opencontainers.image.revision="${SHA_HEAD}"

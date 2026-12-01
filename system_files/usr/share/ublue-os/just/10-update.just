@@ -1,15 +1,19 @@
 # vim: set ft=make :
 
+set positional-arguments
+
 alias upgrade := update
 
 # Update system image, Flatpaks, and Homebrew packages
 update:
     #!/usr/bin/bash
     set -euo pipefail
-    if systemctl is-active --quiet uupd.service; then
-        echo "automatic updates are currently running, use \`journalctl -fexu uupd.service\` to see logs"
-        exit 1
-    fi
+    for svc in uupd.service uupd-manual.service; do
+        if systemctl is-active --quiet "${svc}"; then
+            echo "updates are currently running (${svc}), use \`journalctl -fexu ${svc}\` to see logs"
+            exit 1
+        fi
+    done
     echo "Starting OS image update..."
     upgrade_err="$(mktemp)"
     trap 'rm -f "${upgrade_err}"' EXIT
@@ -19,6 +23,8 @@ update:
     upgrade_status=${PIPESTATUS[0]}
     set -e
     if [[ "${upgrade_status}" -ne 0 ]]; then
+        # Work around composefs `bootc upgrade` returning non-zero when already
+        # at the target fs-verity digest (projectbluefin/common#1417, #1562).
         if grep -qF "Target image has the same fs-verity digest as the existing" "${upgrade_err}"; then
             echo "System image is already up to date."
         else
@@ -41,7 +47,7 @@ alias auto-update := toggle-updates
 toggle-updates ACTION="prompt":
     #!/usr/bin/bash
     set -euo pipefail
-    ACTION_VALUE="{{ ACTION }}"
+    ACTION_VALUE="${1:-prompt}"
     case "${ACTION_VALUE,,}" in
         enable)
             SELECTED_OPTION="Enable"

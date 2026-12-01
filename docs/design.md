@@ -100,7 +100,7 @@ OCI image:
      owns timers), selective allowlist copy from `ghcr.io/projectbluefin/common`
      `/system_files/shared` (excluding GNOME/Bluefin files and
      `rechunker-group-fix.service`, which triggers a systemd boot cycle on
-     Hummingbird), self-owned `uupd` binary/units/config/polkit rule (tracking
+     Hummingbird), self-owned `uupd` binary/units/config (tracking
      `projectbluefin/utah#1783`), plus local `system_files/`.
    - **Layer discipline & linting:** Fold `RUN` steps, declare per-image `ARG`s
      late to preserve layer caching, regenerate the initramfs with `btrfs` +
@@ -125,8 +125,8 @@ OCI image:
 - **Display manager:** `greetd` + `cosmic-greeter` (replaces GDM).
 - **Skip GNOME:** No GNOME Shell, Mutter, GDM, or `xdg-desktop-portal-gnome`.
 - **Flatpak-first for third-party apps:** `flatpak` + `flatpak-spawn` with
-  `/etc/flatpak/remotes.d/flathub.flatpakrepo` (SHA-256 pinned,
-  `DeployCollectionID=org.flathub.Stable`) for end-user apps, keeping Fedora
+  vendored `/etc/flatpak/remotes.d/flathub.flatpakrepo`
+  (`DeployCollectionID=org.flathub.Stable`) for end-user apps, keeping Fedora
   Flatpak remotes disabled.
 - **Common plumbing:** `glibc-all-langpacks`, explicit hardware firmware
   (`linux-firmware` plus its 13 split Recommends, Intel Wi-Fi/SOF/VSC/ALSA,
@@ -184,7 +184,7 @@ flowchart LR
      tools (`just`, `gum`, `fzf`, `git-core`), and core COSMIC apps
      (`cosmic-edit`, `cosmic-player`, `cosmic-store`, `cosmic-monitor`).
    - Add `ghcr.io/ublue-os/brew`, selective `ghcr.io/projectbluefin/common`
-     tooling (`ujust`, generic udev rules, `luks-tpm2-autounlock`), and
+     tooling (`ujust` and generic hardware udev rules), and
      self-owned `uupd` (`v1.5.9`).
    - Regenerate initramfs with `btrfs` + early CPU microcode and verify
      `btrfs` + composefs installs in QEMU/KVM under SELinux **Enforcing**.
@@ -268,8 +268,8 @@ Verified during Milestone 1 (2026-11-29):
   `/system_files/bluefin/` and never `rechunker-group-fix.service`, which
   creates a `local-fs.target`/`systemd-sysusers.service` cycle on Hummingbird).
   Per `projectbluefin/utah#1783`, `common` is dropping `uupd`, so images own
-  their own `uupd` binary, systemd units, `/etc/uupd/config.json`, and polkit
-  rule.
+  their own `uupd` binary, systemd units, and `/etc/uupd/config.json` (with
+  `distrobox.disable: true` configured centrally in `config.json`).
 - **COSMIC apps & firmware packaging:** `cosmic-edit`, `cosmic-term`,
   `cosmic-player`, `cosmic-store`, and `cosmic-monitor` are not on Flathub or
   `https://apt.pop-os.org/cosmic/` (which hosts `BaseApp` and community
@@ -290,8 +290,8 @@ Verified during Milestone 1 (2026-11-29):
 
 - **Image footprint & package closure:** Both `localhost/gelatinous-cosmic:dev`
   and `:vm-test` pass `bootc container lint --fatal-warnings` at **3.71 GB**
-  with **626** installed RPMs (`glibc` and `systemd` verified as `.hum1`
-  Hummingbird builds; `podman 6.2.1` retained; zero forbidden GNOME/ostree
+  with **626** installed RPMs (all Hummingbird `.hum*` base packages verified
+  to retain `.hum*` builds; `podman 6.2.1` retained; zero forbidden GNOME/ostree
   RPMs).
 - **`btrfs` composefs & built-in kernel config:** `kernel-7.3.6-200.fc44.x86_64`
   builds `CONFIG_BTRFS_FS=y` and `CONFIG_FS_VERITY=y` directly into `vmlinuz`
@@ -301,24 +301,33 @@ Verified during Milestone 1 (2026-11-29):
   `systemd-volatile-root`, and early AMD/Intel CPU microcode. Both `:vm-test`
   and `:dev` (`GREETER_ONLY=1`) boot cleanly on `btrfs` (`findmnt` `/sysroot`
   `btrfs`) with zero `FILE CORRUPTED` / `fs-verity` errors.
-- **Homebrew + `greetd` SELinux Enforcing:** `brew-setup.service` creates
-  `/var/home/linuxbrew` as `init_t`, leaving it labeled `home_root_t` without a
-  relabel; a `brew-setup.service.d/10-gelatinous-selinux.conf` drop-in runs
+- **Homebrew + `greetd` SELinux Enforcing & single-owner trust model:**
+  `brew-setup.service` creates `/var/home/linuxbrew` as `init_t`, leaving it
+  labeled `home_root_t` without a relabel; a
+  `brew-setup.service.d/10-gelatinous-selinux.conf` drop-in runs
   `ExecStartPost=/usr/sbin/restorecon -RF /var/home/linuxbrew` so it gets
-  `user_home_dir_t` / `user_home_t`. Because `ublue-os/brew`'s `/etc/profile.d/brew.sh`
-  runs unconditionally even when `greetd` (`xdm_t`) sources `/etc/profile` as
-  `cosmic-greeter` (UID 988) and `xdm_t` lacks `execute` on `user_home_t:file`,
-  our POSIX-`sh` `/etc/profile.d/brew.sh` override gates execution on
-  `id -u >= 1000`.
+  `user_home_dir_t` / `user_home_t`. Because `ublue-os/brew`'s profile and
+  shell hooks run unconditionally (including `root` in `sudo -i`/`su -` and
+  `cosmic-greeter` under `xdm_t`), our overrides for `/etc/profile.d/brew.sh`,
+  `/etc/profile.d/brew-bash-completion.sh`, and
+  `/usr/share/fish/vendor_conf.d/ublue-brew.fish` restrict Homebrew execution
+  and completion sourcing to regular human accounts (`1000 <= uid < 60000`,
+  excluding `root`, `cosmic-greeter`, `nobody`, and `DynamicUser`), and
+  `brew-bash-completion.sh` requires prefix ownership (`-O /home/linuxbrew/.linuxbrew`)
+  before running `brew completions link`. On multi-user machines, Homebrew uses
+  a single-owner UID 1000 model: `/home/linuxbrew/.linuxbrew` is owned by
+  UID 1000 and appended after system `PATH` for UIDs `1000..59999`, so
+  secondary human accounts should treat Homebrew-installed binaries as
+  UID-1000-managed.
 - **Verified desktop & runtime tooling (`scripts/verify-vm.sh`):** QEMU/KVM
   run passes `systemd` `running` (0 failed units), SELinux **Enforcing** with
   0 AVC denials pre- and post-login, `cosmic-greeter` + COSMIC Wayland login
   (94.9% pixel diff, PipeWire/WirePlumber user units active), `Homebrew 7.0.17`,
   `ujust` (`update`, `toggle-updates`, `clean-system`, `bios`, `status`),
-  `uupd version 1.5.9` (`uupd.timer` active, `bootc-fetch-apply-updates.timer`
-  masked, `brew-update.timer` / `brew-upgrade.timer` disabled), `flathub`
-  remote (no `fedora` remote), `distrobox 1.8.2.5`, and rootless
-  `podman 6.2.1` (`rootless=true`).
+  `uupd version 1.5.9` (`uupd.timer` active, `bootc-fetch-apply-updates.{timer,service}`
+  masked in `/etc` with `rpm -V bootc` clean, `brew-update.timer` /
+  `brew-upgrade.timer` disabled), `flathub` remote (no `fedora` remote),
+  `distrobox 1.8.2.5`, and rootless `podman 6.2.1` (`rootless=true`).
 
 Still open for Milestones 2B & 3:
 
