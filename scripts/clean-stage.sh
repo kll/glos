@@ -33,6 +33,14 @@ rm -f /usr/lib/sysimage/libdnf5/transaction_history.sqlite \
       /var/lib/systemd/random-seed
 : > /etc/machine-id
 
+# Remove empty buildah-generated files so systemd-resolved/hostnamed can manage them
+# on composefs installs (buildah#4242), skipping active runtime bind mounts.
+for f in /etc/resolv.conf /etc/hostname; do
+    if [ -f "${f}" ] && [ ! -L "${f}" ] && [ ! -s "${f}" ] && ! mountpoint -q "${f}" 2>/dev/null; then
+        rm -f "${f}"
+    fi
+done
+
 # Ensure /var/home and /efi exist as directories while preserving /home -> var/home.
 mkdir -p /var/home /efi
 

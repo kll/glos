@@ -1,0 +1,16 @@
+[Unit]
+Description=Universal Blue Update Oneshot Service
+Wants=network-online.target
+After=network-online.target
+ConditionACPower=true
+StartLimitBurst=3
+StartLimitIntervalSec=600
+
+[Service]
+Type=oneshot
+# Module enablement (including distrobox.disable: true to avoid unattended
+# container upgrades) is configured centrally in /etc/uupd/config.json.
+ExecStart=/usr/bin/uupd --log-level=debug --json
+Restart=on-failure
+RestartSec=60s
+SELinuxContext=system_u:unconfined_r:unconfined_t:s0

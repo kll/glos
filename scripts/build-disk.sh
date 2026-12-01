@@ -5,6 +5,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE_REF="${1:-${IMAGE_REF:-localhost/gelatinous-cosmic:vm-test}}"
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/output}"
 DISK_SIZE="${DISK_SIZE:-20G}"
+FILESYSTEM="${FILESYSTEM:-btrfs}"
 TARGET_IMGREF="${TARGET_IMGREF:-registry.gitlab.com/gelatinous/os/cosmic:dev}"
 ROOTFUL="${ROOTFUL:-0}"
 VM_SERIAL_KARG="${VM_SERIAL_KARG:-1}"
@@ -63,7 +64,7 @@ if [[ "${ROOTFUL}" == "1" ]]; then
     )
     bootc_args=(
         --via-loopback /data/bootable.raw
-        --filesystem ext4
+        --filesystem "${FILESYSTEM}"
         --wipe
         --generic-image
         --target-imgref "${TARGET_IMGREF}"
@@ -109,7 +110,7 @@ if [[ "${ROOTFUL}" == "1" ]]; then
     cleanup_loop
     trap - EXIT
     sync
-    echo "Bootable disk ready: ${DISK}"
+    echo "Bootable disk ready: ${DISK} (FILESYSTEM=${FILESYSTEM})"
     exit 0
 fi
 
@@ -181,6 +182,7 @@ CID=""
 
 {
     printf 'TARGET_IMGREF=%q\n' "${TARGET_IMGREF}"
+    printf 'FILESYSTEM=%q\n' "${FILESYSTEM}"
     printf 'INJECT_SSH_KEY=%q\n' "${INJECT_SSH_KEY}"
     printf 'VM_SERIAL_KARG=%q\n' "${VM_SERIAL_KARG}"
 } > "${TMPDIR_WORK}/work/install.env"
@@ -201,7 +203,7 @@ trap finish EXIT
 
 # Provide writable /var/tmp with generous space for OCI unpacking.
 mkdir -p /var/tmp
-mount -t tmpfs -o size=4G tmpfs /var/tmp
+mount -t tmpfs -o size=6G tmpfs /var/tmp
 
 for _ in $(seq 1 30); do
     [[ -b /dev/vda ]] && break
@@ -214,7 +216,7 @@ bootc_args=(
     --source-imgref oci:/run/work/oci
     --target-imgref "${TARGET_IMGREF}"
     --skip-fetch-check
-    --filesystem ext4
+    --filesystem "${FILESYSTEM}"
     --wipe
     --generic-image
 )
@@ -344,4 +346,4 @@ if [[ ! -f "${TMPDIR_WORK}/work/install.rc" ]] || [[ "$(cat "${TMPDIR_WORK}/work
 fi
 
 sync
-echo "Bootable disk ready: ${DISK} (INJECT_SSH_KEY=${INJECT_SSH_KEY}, VM_SERIAL_KARG=${VM_SERIAL_KARG})"
+echo "Bootable disk ready: ${DISK} (FILESYSTEM=${FILESYSTEM}, INJECT_SSH_KEY=${INJECT_SSH_KEY}, VM_SERIAL_KARG=${VM_SERIAL_KARG})"

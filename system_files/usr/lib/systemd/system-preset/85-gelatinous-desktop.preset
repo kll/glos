@@ -20,6 +20,15 @@ disable sshd.service
 # Keep Fedora/shadow-utils account flow rather than homed interactive prompt
 disable systemd-homed-firstboot.service
 
-# Updates will be managed explicitly rather than background fetch-apply timer
+# Updates are managed by uupd rather than bootc's background timer or brew timers
+enable uupd.timer
 disable bootc-fetch-apply-updates.timer
 disable bootc-fetch-apply-updates.service
+
+# Homebrew setup on first boot (updates run via uupd, not separate brew timers)
+enable brew-setup.service
+disable brew-update.timer
+disable brew-upgrade.timer
+
+# Keep Flathub as the configured system Flatpak remote instead of Fedora's auto-added repos
+disable flatpak-add-fedora-repos.service
