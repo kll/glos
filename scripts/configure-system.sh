@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+FLAVOR="${1:-work}"
+case "${FLAVOR}" in
+    work|gaming|gaming-nvidia) ;;
+    *)
+        echo "ERROR: unknown flavor '${FLAVOR}' (expected work, gaming, or gaming-nvidia)" >&2
+        exit 1
+        ;;
+esac
+
 # Drop brew image's 01-homebrew.preset so 85-gelatinous-desktop.preset owns
 # brew-setup.service and keeps brew-update/brew-upgrade timers disabled.
 rm -f /usr/lib/systemd/system-preset/01-homebrew.preset
@@ -30,9 +39,22 @@ required_enabled=(
     upower.service
     systemd-resolved.service
     NetworkManager.service
+    firewalld.service
     brew-setup.service
     uupd.timer
 )
+if [[ "${FLAVOR}" == "gaming-nvidia" ]]; then
+    required_enabled+=(
+        nvidia-device-nodes.service
+        nvidia-suspend.service
+        nvidia-resume.service
+        nvidia-hibernate.service
+        nvidia-suspend-then-hibernate.service
+        nvidia-cdi-refresh.path
+        nvidia-cdi-refresh.service
+    )
+fi
+
 for unit in "${required_enabled[@]}"; do
     state="$(systemctl is-enabled "${unit}" || true)"
     if [[ "${state}" != "enabled" ]]; then
@@ -126,8 +148,6 @@ EOF
     chmod 0644 /var/home/linuxbrew/.linuxbrew/etc/bash_completion.d/probe.sh
     chown -R 1000:1000 /var/home/linuxbrew
 
-    # UID 0 (root) and UID 65534 (nobody) must never invoke brew or source completions.
-    # Set PS1 inside bash -c because non-interactive bash clears inherited PS1 on startup.
     env -i PATH=/usr/bin:/usr/sbin /bin/sh -c '. /etc/profile.d/brew.sh && test -z "${HOMEBREW_PREFIX:-}"'
     env -i PATH=/usr/bin:/usr/sbin /bin/bash -c 'PS1="$ "; . /etc/profile.d/brew-bash-completion.sh && test -z "${BREW_BASH_COMPLETION:-}"'
     setpriv --reuid=65534 --regid=65534 --clear-groups env -i PATH=/usr/bin:/usr/sbin /bin/sh -c '. /etc/profile.d/brew.sh && test -z "${HOMEBREW_PREFIX:-}"'
@@ -138,7 +158,6 @@ EOF
         exit 1
     fi
 
-    # Non-owner human UID 1001 gets PATH + completions sourced, without running completions link.
     setpriv --reuid=1001 --regid=1001 --clear-groups env -i PATH=/usr/bin:/usr/sbin /bin/sh -c '
         . /etc/profile.d/brew.sh
         test "${HOMEBREW_PREFIX:-}" = "/home/linuxbrew/.linuxbrew"
@@ -158,7 +177,6 @@ EOF
         exit 1
     fi
 
-    # Owner human UID 1000 runs brew completions link and sources completions.
     setpriv --reuid=1000 --regid=1000 --clear-groups env -i PATH=/usr/bin:/usr/sbin /bin/bash -c '
         PS1="$ "
         . /etc/profile.d/brew-bash-completion.sh
@@ -266,3 +284,166 @@ check_ctx dir /var/home/someone user_home_dir_t
 check_ctx dir /var/home/linuxbrew user_home_dir_t
 check_ctx any /usr/bin/greetd xdm_exec_t
 check_ctx any /var/lib/cosmic-greeter xdm_var_lib_t
+
+# Restore filesystem RPM directory modes (0555) after image COPY overlays.
+chmod 0555 /usr/bin /usr/lib /usr/lib64
+for sysdir in /usr/bin /usr/lib /usr/lib64; do
+    mode="$(stat -c '%a' "${sysdir}")"
+    if [[ "${mode}" != "555" ]]; then
+        echo "ERROR: expected ${sysdir} mode 555, got '${mode}'" >&2
+        exit 1
+    fi
+done
+bad_fs_modes="$((rpm -V filesystem || true) | awk '$1 ~ /^.M/ && $NF ~ /^\/usr\/(bin|lib|lib64)$/ {print}')"
+if [[ -n "${bad_fs_modes}" ]]; then
+    echo "ERROR: filesystem directory mode drift detected:" >&2
+    echo "${bad_fs_modes}" >&2
+    exit 1
+fi
+
+# Verify single kernel tree and flavor-specific invariants.
+mapfile -t kvers < <(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V)
+if [[ ${#kvers[@]} -ne 1 ]]; then
+    echo "ERROR: expected exactly 1 kernel tree under /usr/lib/modules, found: ${kvers[*]:-none}" >&2
+    exit 1
+fi
+kver="${kvers[0]}"
+
+if [[ "${FLAVOR}" == "work" ]]; then
+    rpm -qf "/usr/lib/modules/${kver}/vmlinuz" >/dev/null
+    if compgen -G "/usr/lib/modules/${kver}/extra/*.ko*" >/dev/null || \
+       compgen -G "/usr/lib/modules/${kver}/extra/*/*.ko*" >/dev/null; then
+        echo "ERROR: work flavor must not ship out-of-tree modules under /usr/lib/modules/${kver}/extra" >&2
+        exit 1
+    fi
+    for req in \
+        /usr/lib/bootc/kargs.d/10-work-hardening.toml \
+        /usr/lib/sysctl.d/60-gelatinous-work-hardening.conf \
+        /usr/lib/modprobe.d/60-gelatinous-work-hardening.conf; do
+        test -f "${req}" || { echo "ERROR: missing work hardening file ${req}" >&2; exit 1; }
+    done
+    for absent in \
+        /usr/bin/steam \
+        /usr/lib/i386-linux-gnu \
+        /usr/lib/gelatinous/ogc-kernel-release \
+        /usr/bin/nvidia-smi \
+        /usr/bin/nvidia-ctk; do
+        if [[ -e "${absent}" ]]; then
+            echo "ERROR: unexpected gaming/NVIDIA artifact on work flavor: ${absent}" >&2
+            exit 1
+        fi
+    done
+else
+    test -s /usr/lib/gelatinous/ogc-kernel-release
+    ogc_release="$(cat /usr/lib/gelatinous/ogc-kernel-release)"
+    if [[ "${kver}" != "${ogc_release}" ]]; then
+        echo "ERROR: installed kernel '${kver}' does not match OGC release '${ogc_release}'" >&2
+        exit 1
+    fi
+    for req_bin in /usr/bin/gamescope /usr/bin/gamemoderun /usr/bin/mangohud /usr/bin/steam /usr/lib/steam/bin_steam.sh; do
+        test -x "${req_bin}" || { echo "ERROR: missing executable ${req_bin}" >&2; exit 1; }
+    done
+    check_ctx any /usr/lib/ld-linux.so.2 ld_so_t
+    check_ctx dir /usr/lib/i386-linux-gnu lib_t
+    check_ctx any /usr/bin/steam bin_t
+
+    test -s /usr/lib/gelatinous/steam-i686-plugin-dirs
+    while IFS= read -r dir; do
+        [[ -n "${dir}" ]] || continue
+        if [[ ! -L "/usr/lib/${dir}" ]] || [[ "$(readlink "/usr/lib/${dir}")" != "i386-linux-gnu/${dir}" ]]; then
+            echo "ERROR: expected symlink /usr/lib/${dir} -> i386-linux-gnu/${dir}" >&2
+            exit 1
+        fi
+        if [[ ! -d "/usr/lib/i386-linux-gnu/${dir}" ]]; then
+            echo "ERROR: missing 32-bit plugin directory /usr/lib/i386-linux-gnu/${dir}" >&2
+            exit 1
+        fi
+        if rpm -qf "/usr/lib/${dir}" >/dev/null 2>&1; then
+            echo "ERROR: 32-bit plugin symlink /usr/lib/${dir} collides with host RPM ownership" >&2
+            exit 1
+        fi
+    done < /usr/lib/gelatinous/steam-i686-plugin-dirs
+
+    test -f /usr/share/vulkan/implicit_layer.d/MangoHud.x86.json
+    grep -q '"/usr/lib/i386-linux-gnu/mangohud/' /usr/share/vulkan/implicit_layer.d/MangoHud.x86.json
+
+    while IFS= read -r -d '' entry; do
+        if [[ "${entry}" == "/usr/lib/ld-linux.so.2" ]]; then
+            continue
+        fi
+        base="$(basename "${entry}")"
+        if grep -qxF "${base}" /usr/lib/gelatinous/steam-i686-plugin-dirs; then
+            continue
+        fi
+        if ! rpm -qf "${entry}" >/dev/null 2>&1; then
+            echo "ERROR: unexpected unowned top-level entry in /usr/lib: ${entry}" >&2
+            exit 1
+        fi
+    done < <(find /usr/lib -mindepth 1 -maxdepth 1 \( -type f -o -type l \) -print0)
+
+    ldconfig
+    for lib in libGL.so.1 libEGL.so.1 libvulkan.so.1 libvulkan_radeon.so libX11.so.6 libXtst.so.6 libpipewire-0.3.so.0 libgtk-x11-2.0.so.0 libbz2.so.1.0 mangohud/libMangoHud.so mangohud/libMangoHud_opengl.so mangohud/libMangoHud_shim.so; do
+        ld_out="$(/usr/lib/ld-linux.so.2 --list "/usr/lib/i386-linux-gnu/${lib}" 2>&1)"
+        if grep -q "not found" <<<"${ld_out}"; then
+            echo "ERROR: 32-bit dependency missing via ldconfig for ${lib}:" >&2
+            grep "not found" <<<"${ld_out}" >&2
+            exit 1
+        fi
+    done
+
+    if [[ "${FLAVOR}" == "gaming" ]]; then
+        for absent in \
+            /usr/bin/nvidia-smi \
+            /usr/bin/nvidia-ctk \
+            /usr/lib64/libGLX_nvidia.so.0 \
+            /usr/lib/gelatinous/nvidia-driver-version; do
+            if [[ -e "${absent}" ]]; then
+                echo "ERROR: unexpected NVIDIA artifact on gaming flavor: ${absent}" >&2
+                exit 1
+            fi
+        done
+    else
+        test -f /usr/lib/udev/rules.d/60-gelatinous-nvidia-device-nodes.rules
+        test -f /usr/lib/systemd/system/nvidia-device-nodes.service
+        test -f /usr/lib/systemd/system/nvidia-cdi-refresh.service.d/20-gelatinous-require-gpu.conf
+        test ! -e /usr/lib/systemd/system/nvidia-powerd.service.d
+        test ! -e /usr/bin/nvidia-installer
+        test ! -e /usr/bin/nvidia-uninstall
+        test ! -e /etc/vulkansc
+        test ! -e /usr/lib/libGL.so.1
+        test -f /usr/share/vulkansc/icd.d/nvidia_icd_vksc.json
+        if ldconfig -p | grep -qE '=> /lib/libGL\.so'; then
+            echo "ERROR: unexpected 64-bit /lib/libGL entry in ldconfig cache" >&2
+            ldconfig -p | grep -E '=> /lib/libGL\.so' >&2
+            exit 1
+        fi
+
+        for unit in nvidia-device-nodes.service nvidia-cdi-refresh.service; do
+            cond="$(systemd-analyze cat-config "systemd/system/${unit}")"
+            if ! grep -q '^ExecCondition=.*0x10de' <<<"${cond}"; then
+                echo "ERROR: ${unit} missing GPU ExecCondition" >&2
+                echo "${cond}" >&2
+                exit 1
+            fi
+        done
+        if ! systemd-analyze cat-config "systemd/system/nvidia-device-nodes.service" | grep -q 'Before=display-manager\.service'; then
+            echo "ERROR: nvidia-device-nodes.service missing Before=display-manager.service ordering" >&2
+            exit 1
+        fi
+        for mod in nvidia nvidia-modeset nvidia-drm nvidia-uvm; do
+            modinfo -k "${kver}" "${mod}" >/dev/null
+        done
+        /usr/bin/nvidia-ctk --version >/dev/null
+        test -f /usr/lib64/dri/nvidia_drv_video.so
+        for lib32 in /usr/lib/i386-linux-gnu/libGLX_nvidia.so.0 /usr/lib/i386-linux-gnu/libEGL_nvidia.so.0; do
+            ld_out="$(/usr/lib/ld-linux.so.2 --list "${lib32}" 2>&1)"
+            if grep -q "not found" <<<"${ld_out}"; then
+                echo "ERROR: 32-bit NVIDIA dependency missing via ldconfig for ${lib32}:" >&2
+                grep "not found" <<<"${ld_out}" >&2
+                exit 1
+            fi
+        done
+    fi
+fi
+
+echo "System configuration and flavor checks passed for '${FLAVOR}'."

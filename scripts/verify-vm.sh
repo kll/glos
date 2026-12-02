@@ -3,6 +3,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GREETER_ONLY="${GREETER_ONLY:-0}"
+FLAVOR="${FLAVOR:-}"
+SECURE_BOOT="${SECURE_BOOT:-0}"
 DISK=""
 
 while [[ $# -gt 0 ]]; do
@@ -11,12 +13,38 @@ while [[ $# -gt 0 ]]; do
             GREETER_ONLY=1
             shift
             ;;
+        --secure-boot)
+            SECURE_BOOT=1
+            shift
+            ;;
+        --flavor)
+            FLAVOR="${2:?--flavor requires an argument}"
+            shift 2
+            ;;
+        --flavor=*)
+            FLAVOR="${1#*=}"
+            shift
+            ;;
         *)
             DISK="$1"
             shift
             ;;
     esac
 done
+
+if [[ -n "${FLAVOR}" ]]; then
+    case "${FLAVOR}" in
+        work|gaming|gaming-nvidia) ;;
+        *)
+            echo "ERROR: unknown flavor '${FLAVOR}' (expected work, gaming, or gaming-nvidia)" >&2
+            exit 1
+            ;;
+    esac
+    if [[ "${SECURE_BOOT}" == "1" && "${FLAVOR}" != "work" ]]; then
+        echo "ERROR: SECURE_BOOT=1 is only supported for flavor 'work' (got '${FLAVOR}'; OGC/NVIDIA kernels are unsigned)" >&2
+        exit 1
+    fi
+fi
 
 DISK="${DISK:-${REPO_ROOT}/output/bootable.raw}"
 if [[ ! -f "${DISK}" ]]; then
@@ -124,10 +152,11 @@ trap cleanup EXIT INT TERM
 rm -f "${SERIAL_LOG}" "${QMP_SOCK}" \
     "${OUT_DIR}/greeter.ppm" "${OUT_DIR}/greeter.png" \
     "${OUT_DIR}/greeter-user.ppm" "${OUT_DIR}/greeter-user.png" \
-    "${OUT_DIR}/desktop.ppm" "${OUT_DIR}/desktop.png"
+    "${OUT_DIR}/desktop.ppm" "${OUT_DIR}/desktop.png" \
+    "${OUT_DIR}/login-failed.ppm" "${OUT_DIR}/login-failed.png"
 
 # boot-vm.sh execs QEMU when OVMF_VARS_PATH is supplied, so VM_PID tracks QEMU directly.
-HEADLESS=1 SNAPSHOT=1 SSH_PORT="${SSH_PORT}" VNC_PORT="${VNC_PORT}" \
+HEADLESS=1 SNAPSHOT=1 SECURE_BOOT="${SECURE_BOOT}" SSH_PORT="${SSH_PORT}" VNC_PORT="${VNC_PORT}" \
     QMP_SOCK="${QMP_SOCK}" SERIAL_LOG="${SERIAL_LOG}" OVMF_VARS_PATH="${OVMF_VARS_TMP}" \
     "${REPO_ROOT}/scripts/boot-vm.sh" "${DISK}" &
 VM_PID=$!
@@ -314,8 +343,8 @@ if [[ -n "${fsverity_errs}" ]]; then
 fi
 ssh_vm 'bootc status'
 
-echo "=== 3. Checking cosmic-greeter, resolved, uupd, brew, flatpak, and firmware ==="
-for unit in cosmic-greeter.service cosmic-greeter-daemon.service accounts-daemon.service power-profiles-daemon.service systemd-resolved.service NetworkManager.service uupd.timer; do
+echo "=== 3. Checking cosmic-greeter, resolved, firewalld, uupd, brew, flatpak, and firmware ==="
+for unit in cosmic-greeter.service cosmic-greeter-daemon.service accounts-daemon.service power-profiles-daemon.service systemd-resolved.service NetworkManager.service firewalld.service uupd.timer; do
     active="$(ssh_vm "systemctl is-active ${unit}" || true)"
     echo "  ${unit}: ${active}"
     [[ "${active}" == "active" ]] || { echo "ERROR: ${unit} not active (got '${active}')" >&2; exit 1; }
@@ -365,6 +394,120 @@ ssh_vm 'test -d /usr/lib/firmware/amdgpu && compgen -G "/usr/lib/firmware/iwlwif
     exit 1
 }
 
+detected_flavor="$(ssh_vm 'if [ -f /usr/lib/gelatinous/nvidia-driver-version ]; then echo gaming-nvidia; elif [ -f /usr/lib/gelatinous/ogc-kernel-release ]; then echo gaming; else echo work; fi')"
+if [[ -z "${FLAVOR}" ]]; then
+    FLAVOR="${detected_flavor}"
+elif [[ "${FLAVOR}" != "${detected_flavor}" ]]; then
+    echo "ERROR: expected flavor '${FLAVOR}', but VM detected '${detected_flavor}'" >&2
+    exit 1
+fi
+echo "=== 3b. Running flavor-specific checks (${FLAVOR}, SECURE_BOOT=${SECURE_BOOT}) ==="
+
+if [[ "${SECURE_BOOT}" == "1" && "${FLAVOR}" != "work" ]]; then
+    echo "ERROR: SECURE_BOOT=1 is only supported for flavor 'work' (detected '${FLAVOR}'; OGC/NVIDIA kernels are unsigned)" >&2
+    exit 1
+fi
+
+if [[ "${FLAVOR}" == "work" ]]; then
+    if [[ "${kver}" == *-ogc* ]]; then
+        echo "ERROR: work flavor unexpectedly booted OGC kernel '${kver}'" >&2
+        exit 1
+    fi
+    lockdown_state="$(ssh_vm 'cat /sys/kernel/security/lockdown')"
+    echo "Kernel lockdown: ${lockdown_state}"
+    grep -qE '\[(integrity|confidentiality)\]' <<<"${lockdown_state}" || {
+        echo "ERROR: expected lockdown integrity/confidentiality on work flavor, got '${lockdown_state}'" >&2
+        exit 1
+    }
+    for kv in \
+        "kernel.kptr_restrict=2" \
+        "kernel.dmesg_restrict=1" \
+        "kernel.unprivileged_bpf_disabled=1" \
+        "kernel.yama.ptrace_scope=1" \
+        "kernel.kexec_load_disabled=1" \
+        "fs.suid_dumpable=0" \
+        "net.ipv4.conf.all.rp_filter=2" \
+        "net.ipv4.conf.default.rp_filter=2"; do
+        key="${kv%%=*}"
+        want="${kv#*=}"
+        got="$(ssh_vm "sysctl -n ${key}")"
+        if [[ "${got}" != "${want}" ]]; then
+            echo "ERROR: sysctl ${key}='${got}', expected '${want}'" >&2
+            exit 1
+        fi
+    done
+    if [[ "${SECURE_BOOT}" == "1" ]]; then
+        sb_state="$(ssh_vm 'python3 -c "import glob, pathlib; p = sorted(glob.glob(\"/sys/firmware/efi/efivars/SecureBoot-*\"))[0]; data = pathlib.Path(p).read_bytes(); print(data[4] if len(data) >= 5 else -1)"')"
+        echo "UEFI SecureBoot efivar state: ${sb_state}"
+        [[ "${sb_state}" == "1" ]] || { echo "ERROR: UEFI Secure Boot is not active (got '${sb_state}')" >&2; exit 1; }
+    fi
+    ssh_vm 'test ! -e /usr/bin/steam && test ! -e /usr/bin/nvidia-smi' || {
+        echo "ERROR: unexpected gaming/NVIDIA binaries present on work VM" >&2
+        exit 1
+    }
+else
+    ogc_release="$(ssh_vm 'cat /usr/lib/gelatinous/ogc-kernel-release')"
+    if [[ "${kver}" != "${ogc_release}" ]]; then
+        echo "ERROR: booted kernel '${kver}' does not match OGC release '${ogc_release}'" >&2
+        exit 1
+    fi
+    ssh_vm 'test -d /sys/kernel/sched_ext' || { echo "ERROR: /sys/kernel/sched_ext missing on OGC kernel" >&2; exit 1; }
+    ssh_vm 'grep -qw "memory" /sys/fs/cgroup/cgroup.controllers' || {
+        echo "ERROR: cgroup v2 memory controller missing on OGC kernel" >&2
+        exit 1
+    }
+    ssh_vm 'for sym in FW_LOADER_COMPRESS FW_LOADER_COMPRESS_XZ FW_LOADER_COMPRESS_ZSTD MODULE_COMPRESS MODULE_COMPRESS_ZSTD MODULE_COMPRESS_ALL NTSYNC ANDROID_BINDERFS MEMCG PSI SND_HDA_CODEC_REALTEK I2C_HID_ACPI; do grep -Eq "^CONFIG_${sym}=(y|m)$" /usr/lib/gelatinous/ogc-kernel.config || { echo "MISSING CONFIG_${sym}" >&2; exit 1; }; done && ! grep -qx "CONFIG_CGROUP_DEBUG=y" /usr/lib/gelatinous/ogc-kernel.config' || {
+        echo "ERROR: OGC kernel config check failed in VM" >&2
+        exit 1
+    }
+    ssh_vm "test -n \"\$(find '/usr/lib/modules/${kver}/kernel' -type f -name '*.ko.zst' -print -quit)\" && test -z \"\$(find '/usr/lib/modules/${kver}' -type f -name '*.ko' -print -quit)\"" || {
+        echo "ERROR: expected only zstd-compressed .ko.zst modules on OGC VM" >&2
+        exit 1
+    }
+    ssh_vm 'test -x /usr/bin/gamescope && test -x /usr/bin/gamemoderun && test -x /usr/bin/mangohud && test -x /usr/bin/steam && test -x /usr/bin/vulkaninfo && test -f /usr/share/vulkan/implicit_layer.d/MangoHud.x86.json' || {
+        echo "ERROR: missing gaming executables or 32-bit MangoHud layer in VM" >&2
+        exit 1
+    }
+    ssh_vm '/usr/lib/steam/bin_steamdeps.py' || { echo "ERROR: bin_steamdeps.py failed" >&2; exit 1; }
+    ssh_vm 'ldconfig -p | grep -q "/usr/lib/i386-linux-gnu/"' || {
+        echo "ERROR: /usr/lib/i386-linux-gnu missing from ldconfig cache" >&2
+        exit 1
+    }
+    ssh_vm 'for lib in libGL.so.1 libEGL.so.1 libvulkan.so.1 libvulkan_radeon.so libX11.so.6 libXtst.so.6 libpipewire-0.3.so.0 libgtk-x11-2.0.so.0 libbz2.so.1.0 mangohud/libMangoHud.so; do out="$(/usr/lib/ld-linux.so.2 --list "/usr/lib/i386-linux-gnu/${lib}" 2>&1)"; ! grep -q "not found" <<<"${out}" || { echo "MISSING for ${lib}:"; echo "${out}"; exit 1; }; done'
+    ssh_vm 'ls -Z /usr/lib/ld-linux.so.2 | grep -q ":ld_so_t:" && ls -dZ /usr/lib/i386-linux-gnu | grep -q ":lib_t:"' || {
+        echo "ERROR: unexpected SELinux context on 32-bit runtime paths" >&2
+        exit 1
+    }
+
+    if [[ "${FLAVOR}" == "gaming" ]]; then
+        ssh_vm 'test ! -e /usr/bin/nvidia-smi && test ! -e /usr/lib/gelatinous/nvidia-driver-version' || {
+            echo "ERROR: unexpected NVIDIA files on gaming VM" >&2
+            exit 1
+        }
+    else
+        ssh_vm 'for mod in nvidia nvidia-modeset nvidia-drm nvidia-uvm; do modinfo "${mod}" >/dev/null; done'
+        ssh_vm 'test -x /usr/bin/nvidia-smi && nvidia-ctk --version && test -f /usr/lib64/dri/nvidia_drv_video.so && test -f /usr/share/glvnd/egl_vendor.d/10_nvidia.json && test -f /usr/share/vulkan/icd.d/nvidia_icd.json && test -f /usr/share/vulkansc/icd.d/nvidia_icd_vksc.json'
+        for unit in nvidia-device-nodes.service nvidia-cdi-refresh.service; do
+            en_state="$(ssh_vm "systemctl is-enabled ${unit} 2>/dev/null || true")"
+            active_state="$(ssh_vm "systemctl show -p ActiveState --value ${unit}")"
+            echo "  ${unit} enabled=${en_state} ActiveState=${active_state}"
+            [[ "${en_state}" == "enabled" ]] || {
+                echo "ERROR: expected ${unit} to be enabled, got '${en_state}'" >&2
+                exit 1
+            }
+            if [[ "${active_state}" == "failed" ]]; then
+                echo "ERROR: ${unit} failed on GPU-less VM" >&2
+                exit 1
+            fi
+        done
+        ssh_vm 'test ! -e /usr/lib/libGL.so.1 && ! ldconfig -p | grep -qE "=> /lib/libGL[.]so"' || {
+            echo "ERROR: unexpected /lib/libGL.so* entry on gaming-nvidia VM" >&2
+            exit 1
+        }
+        ssh_vm 'for lib in libGLX_nvidia.so.0 libEGL_nvidia.so.0; do out="$(/usr/lib/ld-linux.so.2 --list "/usr/lib/i386-linux-gnu/${lib}" 2>&1)"; ! grep -q "not found" <<<"${out}" || { echo "MISSING for ${lib}:"; echo "${out}"; exit 1; }; done'
+    fi
+fi
+
 for _ in $(seq 1 15); do
     if ssh_vm 'pgrep -x greetd >/dev/null && pgrep -x cosmic-comp >/dev/null && pgrep -x cosmic-greeter >/dev/null'; then
         break
@@ -404,30 +547,43 @@ grep -q ':home_root_t:' <<<"${var_home_ctx}" || { echo "ERROR: /var/home missing
 grep -q ':user_home_dir_t:' <<<"${cosmic_home_ctx}" || { echo "ERROR: /var/home/cosmic missing user_home_dir_t" >&2; exit 1; }
 
 ssh_vm 'systemctl restart cosmic-greeter.service'
-for _ in $(seq 1 20); do
-    if ssh_vm 'pgrep -x cosmic-greeter >/dev/null'; then
+for _ in $(seq 1 25); do
+    if ssh_vm 'pgrep -x cosmic-greeter >/dev/null && test "$(pgrep -f "[g]reetd --session-worker" | wc -l)" -ge 2'; then
         break
     fi
     sleep 1
 done
-sleep 4
+sleep 3
 ppm_to_png_and_check "${OUT_DIR}/greeter-user.ppm" "${OUT_DIR}/greeter-user.png" "greeter-with-user"
 
 echo "Sending login password for user cosmic via QMP..."
 qmp_cmd type_and_enter "cosmic"
 
 session_ok=0
-for _ in $(seq 1 30); do
+retried_login=0
+for attempt in $(seq 1 30); do
     if ssh_vm 'pgrep -u cosmic -x cosmic-session >/dev/null && pgrep -u cosmic -x cosmic-comp >/dev/null && pgrep -u cosmic -x cosmic-panel >/dev/null'; then
         session_ok=1
         break
+    fi
+    auth_err="$(ssh_vm 'journalctl -b --no-pager | grep -E "pam_unix.*authentication failure|greetd.*auth(entication)? failed|FAILED LOGIN" || true')"
+    if [[ -n "${auth_err}" ]]; then
+        echo "ERROR: authentication failure observed after greeter login attempt:" >&2
+        echo "${auth_err}" >&2
+        break
+    fi
+    if [[ "${attempt}" -eq 12 && "${retried_login}" -eq 0 ]] && ssh_vm 'pgrep -x cosmic-greeter >/dev/null && ! pgrep -u cosmic >/dev/null'; then
+        echo "Note: no user processes started at ${attempt}s and no auth failure logged; retrying password entry via QMP once..."
+        qmp_cmd type_and_enter "cosmic"
+        retried_login=1
     fi
     sleep 1
 done
 if [[ "${session_ok}" != "1" ]]; then
     echo "ERROR: COSMIC user session did not start after login" >&2
+    ppm_to_png_and_check "${OUT_DIR}/login-failed.ppm" "${OUT_DIR}/login-failed.png" "login-failed" >/dev/null 2>&1 || true
     ssh_vm 'ps -ef | grep -E "cosmic|greetd" || true' >&2
-    ssh_vm 'journalctl -b -n 80 --no-pager' >&2
+    ssh_vm 'journalctl -b --no-pager | grep -vE "sshd-session|AUDIT" | tail -n 80' >&2
     exit 1
 fi
 

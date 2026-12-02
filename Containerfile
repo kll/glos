@@ -1,13 +1,15 @@
 ARG BASE_IMAGE=quay.io/hummingbird-community/os-minimal:latest@sha256:3e84d368f37007499dde9b48dc4d4adede7baff4ca145ce2e677b44b64a040e4
 ARG BREW_IMAGE=ghcr.io/ublue-os/brew@sha256:5f432f48d8638406765feffbbb2f2f1e20c22a3e9e6d718605f40e67af18545c
 ARG COMMON_IMAGE=ghcr.io/projectbluefin/common@sha256:4c968a7faf23eddf751da6e5e4b4cbe92d4053f908d35506dd1a8d309c43092e
+# Fail loudly if gaming/gaming-nvidia are built directly without passing KERNEL_CACHE_IMAGE.
+ARG KERNEL_CACHE_IMAGE=invalid.invalid/must-pass-kernel-cache-image:unset
 
 FROM ${BREW_IMAGE} AS brew
 FROM ${COMMON_IMAGE} AS common
 
-FROM ${BASE_IMAGE}
+FROM ${BASE_IMAGE} AS base
 
-# Layer 1: Install COSMIC + greetd + firmware + desktop plumbing from Hummingbird + build-only Fedora 44 repos.
+# Layer 1: Install common COSMIC + greetd + firmware + desktop plumbing from Hummingbird + build-only Fedora 44 repos.
 # Fedora repo, GPG key, and RPM cache are mounted so none enter committed image layers.
 RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
     --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
@@ -16,38 +18,147 @@ RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fed
     --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
     /tmp/install-packages.sh /tmp/cosmic.toml
 
-# Layer 2: Stage allowlisted Bluefin common helpers, verified uupd binary, and rebuild initramfs with btrfs + microcode.
-# Runs before COPY system_files/ so edits to presets/units/ujust recipes never invalidate uupd download or dracut.
+# Layer 2: Stage allowlisted Bluefin common helpers and verified uupd binary.
 ARG UUPD_VERSION=v1.5.9
 ARG UUPD_SHA256=b97b2cbf3475874ceb2f3175b2ceb842e49f7011e64419f4e9f8540f53d276a1
 RUN --mount=type=bind,from=common,source=/system_files/shared,target=/tmp/common-shared,ro \
-    --mount=type=bind,source=system_files/usr/lib/dracut/dracut.conf.d/50-gelatinous-btrfs.conf,target=/usr/lib/dracut/dracut.conf.d/50-gelatinous-btrfs.conf,ro \
     --mount=type=bind,source=scripts/stage-base.sh,target=/tmp/stage-base.sh,ro \
     /tmp/stage-base.sh
 
-# Layer 3: Prebuilt Homebrew distribution (01-homebrew.preset is removed in Layer 5).
+# Layer 3: Prebuilt Homebrew distribution (01-homebrew.preset is removed in configure-system.sh).
 COPY --from=brew /system_files /
 
-# Layer 4: Apply desktop presets, kargs override, locale, tmpfiles, Flathub remote, uupd units, ujust recipes, brew profile overrides, and dracut config.
-COPY system_files/ /
+# Layer 4: Apply shared desktop presets, kargs override, locale, tmpfiles, Flathub remote, uupd units, ujust recipes, brew profile overrides, and dracut config.
+COPY system_files/common/ /
 
-# Only ENABLE_SSHD affects Layer 5; keep volatile provenance ARGs below Layer 5
-# so VERSION/SHA_HEAD/IMAGE_CREATED changes never invalidate configure/lint cache.
+# ------------------------------------------------------------------------------
+# Flavor 1: work (signed Hummingbird/Fedora kernel + Secure Boot + hardening)
+# Kept ahead of kernel-cache so `podman build --target work` needs no local cache image.
+# ------------------------------------------------------------------------------
+FROM base AS work
+
+COPY system_files/work/ /
+
 ARG ENABLE_SSHD=0
-
-# Layer 5: Configure services, validate EFI/SELinux invariants, clean residue, and gate on bootc lint.
-RUN --mount=type=bind,source=scripts/configure-system.sh,target=/tmp/configure-system.sh,ro \
+RUN --mount=type=bind,source=scripts/rebuild-initramfs.sh,target=/tmp/rebuild-initramfs.sh,ro \
+    --mount=type=bind,source=scripts/configure-system.sh,target=/tmp/configure-system.sh,ro \
     --mount=type=bind,source=scripts/clean-stage.sh,target=/tmp/clean-stage.sh,ro \
-    /tmp/configure-system.sh && \
+    /tmp/rebuild-initramfs.sh && \
+    /tmp/configure-system.sh work && \
     /tmp/clean-stage.sh
 
 ARG VERSION=dev
 ARG SHA_HEAD=unknown
 ARG IMAGE_CREATED=unknown
 
-LABEL org.opencontainers.image.title="Gelatinous OS (COSMIC)"
-LABEL org.opencontainers.image.description="COSMIC desktop bootc image on Fedora Hummingbird"
+LABEL org.opencontainers.image.title="Gelatinous OS (COSMIC Work)"
+LABEL org.opencontainers.image.description="Hardened COSMIC desktop bootc image on Fedora Hummingbird"
 LABEL org.opencontainers.image.source="https://gitlab.com/gelatinous/os"
 LABEL org.opencontainers.image.version="${VERSION}"
 LABEL org.opencontainers.image.revision="${SHA_HEAD}"
 LABEL org.opencontainers.image.created="${IMAGE_CREATED}"
+LABEL io.gelatinous.flavor="work"
+LABEL containers.bootc=1
+
+# ------------------------------------------------------------------------------
+# Gaming support stages (consumed only by gaming and gaming-nvidia targets)
+# ------------------------------------------------------------------------------
+FROM ${KERNEL_CACHE_IMAGE} AS kernel-cache
+
+FROM ${BASE_IMAGE} AS steam-runtime-i686
+ARG STEAM_DEB_VERSION=1.0.0.87
+ARG STEAM_DEB_SHA256=765aba9a0ed339a50226ceb614fcc9879a991ba184098bc8de920efb12c714a4
+RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
+    --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
+    --mount=type=bind,source=packages/gaming.toml,target=/tmp/gaming.toml,ro \
+    --mount=type=bind,source=scripts/stage-steam-i686.sh,target=/tmp/stage-steam-i686.sh,ro \
+    --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
+    /tmp/stage-steam-i686.sh /tmp/gaming.toml /out
+
+FROM base AS gaming-base
+
+# Swap Fedora/Hummingbird kernel for prebuilt OGC kernel from kernel-cache (cross-checked against kernel-cache.json).
+ARG OGC_KERNEL_TAG=v7.3.6-ogc2
+ARG OGC_KERNEL_COMMIT=7a3cc79a446d0defb3cdf502a2a4d0fefb029e07
+ARG OGC_LOCALVERSION=-ogc2
+RUN --mount=type=bind,from=kernel-cache,source=/gelatinous-cache,target=/tmp/gelatinous-cache,ro \
+    --mount=type=bind,source=scripts/install-ogc-kernel.sh,target=/tmp/install-ogc-kernel.sh,ro \
+    /tmp/install-ogc-kernel.sh
+
+# Install x86_64 gaming tools and controller rules from Fedora 44.
+RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
+    --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
+    --mount=type=bind,source=packages/gaming.toml,target=/tmp/gaming.toml,ro \
+    --mount=type=bind,source=scripts/install-packages.sh,target=/tmp/install-packages.sh,ro \
+    --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
+    /tmp/install-packages.sh /tmp/gaming.toml gaming
+
+# Overlay isolated Steam launcher and private 32-bit runtime slice outside host rpmdb.
+COPY --from=steam-runtime-i686 /out/ /
+COPY system_files/gaming/ /
+
+# ------------------------------------------------------------------------------
+# Flavor 2: gaming (OGC kernel + isolated native Steam + gamescope/gamemode/mangohud)
+# ------------------------------------------------------------------------------
+FROM gaming-base AS gaming
+
+ARG ENABLE_SSHD=0
+RUN --mount=type=bind,source=scripts/rebuild-initramfs.sh,target=/tmp/rebuild-initramfs.sh,ro \
+    --mount=type=bind,source=scripts/configure-system.sh,target=/tmp/configure-system.sh,ro \
+    --mount=type=bind,source=scripts/clean-stage.sh,target=/tmp/clean-stage.sh,ro \
+    /tmp/rebuild-initramfs.sh && \
+    /tmp/configure-system.sh gaming && \
+    /tmp/clean-stage.sh
+
+ARG VERSION=dev
+ARG SHA_HEAD=unknown
+ARG IMAGE_CREATED=unknown
+
+LABEL org.opencontainers.image.title="Gelatinous OS (COSMIC Gaming)"
+LABEL org.opencontainers.image.description="COSMIC gaming bootc image with OGC kernel and isolated native Steam"
+LABEL org.opencontainers.image.source="https://gitlab.com/gelatinous/os"
+LABEL org.opencontainers.image.version="${VERSION}"
+LABEL org.opencontainers.image.revision="${SHA_HEAD}"
+LABEL org.opencontainers.image.created="${IMAGE_CREATED}"
+LABEL io.gelatinous.flavor="gaming"
+LABEL containers.bootc=1
+
+# ------------------------------------------------------------------------------
+# Flavor 3: gaming-nvidia (gaming + NVIDIA open modules, userspace, VA-API, container toolkit)
+# ------------------------------------------------------------------------------
+FROM gaming-base AS gaming-nvidia
+
+ARG NVIDIA_DRIVER_VERSION=620.73.04
+ARG NVIDIA_RUN_SHA256=b5f2e2d5da8435b32539304015b89bf7eb22fe0aec8cd6905b7a6e8a9f9b8f1b
+RUN --mount=type=bind,from=kernel-cache,source=/gelatinous-cache,target=/tmp/gelatinous-cache,ro \
+    --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
+    --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
+    --mount=type=bind,source=packages/nvidia-container.repo,target=/etc/yum.repos.d/nvidia-container.repo,ro \
+    --mount=type=bind,source=packages/RPM-GPG-KEY-nvidia-container-toolkit,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-nvidia-container-toolkit,ro \
+    --mount=type=bind,source=packages/gaming-nvidia.toml,target=/tmp/gaming-nvidia.toml,ro \
+    --mount=type=bind,source=scripts/install-nvidia.sh,target=/tmp/install-nvidia.sh,ro \
+    --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
+    /tmp/install-nvidia.sh /tmp/gaming-nvidia.toml
+
+COPY system_files/gaming-nvidia/ /
+
+ARG ENABLE_SSHD=0
+RUN --mount=type=bind,source=scripts/rebuild-initramfs.sh,target=/tmp/rebuild-initramfs.sh,ro \
+    --mount=type=bind,source=scripts/configure-system.sh,target=/tmp/configure-system.sh,ro \
+    --mount=type=bind,source=scripts/clean-stage.sh,target=/tmp/clean-stage.sh,ro \
+    /tmp/rebuild-initramfs.sh && \
+    /tmp/configure-system.sh gaming-nvidia && \
+    /tmp/clean-stage.sh
+
+ARG VERSION=dev
+ARG SHA_HEAD=unknown
+ARG IMAGE_CREATED=unknown
+
+LABEL org.opencontainers.image.title="Gelatinous OS (COSMIC Gaming NVIDIA)"
+LABEL org.opencontainers.image.description="COSMIC gaming bootc image with OGC kernel, Steam, and NVIDIA open drivers"
+LABEL org.opencontainers.image.source="https://gitlab.com/gelatinous/os"
+LABEL org.opencontainers.image.version="${VERSION}"
+LABEL org.opencontainers.image.revision="${SHA_HEAD}"
+LABEL org.opencontainers.image.created="${IMAGE_CREATED}"
+LABEL io.gelatinous.flavor="gaming-nvidia"
+LABEL containers.bootc=1

@@ -19,9 +19,15 @@ HEADLESS="${HEADLESS:-0}"
 QMP_SOCK="${QMP_SOCK:-}"
 SERIAL_LOG="${SERIAL_LOG:-}"
 OVMF_VARS_PATH="${OVMF_VARS_PATH:-}"
+SECURE_BOOT="${SECURE_BOOT:-0}"
 
-OVMF_CODE="${OVMF_CODE:-/usr/share/edk2/ovmf/OVMF_CODE.fd}"
-OVMF_VARS_SRC="${OVMF_VARS_SRC:-/usr/share/edk2/ovmf/OVMF_VARS.fd}"
+if [[ "${SECURE_BOOT}" == "1" ]]; then
+    OVMF_CODE="${OVMF_CODE:-/usr/share/edk2/ovmf/OVMF_CODE.secboot.fd}"
+    OVMF_VARS_SRC="${OVMF_VARS_SRC:-/usr/share/edk2/ovmf/OVMF_VARS.secboot.fd}"
+else
+    OVMF_CODE="${OVMF_CODE:-/usr/share/edk2/ovmf/OVMF_CODE.fd}"
+    OVMF_VARS_SRC="${OVMF_VARS_SRC:-/usr/share/edk2/ovmf/OVMF_VARS.fd}"
+fi
 
 if [[ ! -f "${OVMF_CODE}" || ! -f "${OVMF_VARS_SRC}" ]]; then
     echo "ERROR: OVMF firmware not found (${OVMF_CODE}, ${OVMF_VARS_SRC})" >&2
@@ -52,15 +58,25 @@ elif [[ "${SNAPSHOT}" == "1" ]]; then
     OVMF_VARS="$(mktemp -p /var/tmp gelatinous-ovmf-vars.XXXXXX.fd)"
     cp "${OVMF_VARS_SRC}" "${OVMF_VARS}"
 else
-    OVMF_VARS="${OUT_DIR}/OVMF_VARS.fd"
+    if [[ "${SECURE_BOOT}" == "1" ]]; then
+        OVMF_VARS="${OUT_DIR}/OVMF_VARS.secboot.fd"
+    else
+        OVMF_VARS="${OUT_DIR}/OVMF_VARS.fd"
+    fi
     if [[ ! -f "${OVMF_VARS}" ]]; then
         cp "${OVMF_VARS_SRC}" "${OVMF_VARS}"
     fi
     caller_managed_ovmf=1
 fi
 
+if [[ "${SECURE_BOOT}" == "1" ]]; then
+    machine_args=(-machine q35,smm=on,accel=kvm -global driver=cfi.pflash01,property=secure,value=on)
+else
+    machine_args=(-machine q35,accel=kvm)
+fi
+
 qemu_args=(
-    -machine q35,accel=kvm
+    "${machine_args[@]}"
     -cpu host
     -smp "${VM_CPUS}"
     -m "${VM_RAM}"
@@ -93,7 +109,7 @@ else
     qemu_args+=(-serial mon:stdio)
 fi
 
-echo "Starting QEMU VM: disk=${DISK_ABS} ssh=127.0.0.1:${SSH_PORT} vnc=127.0.0.1:${VNC_PORT} snapshot=${SNAPSHOT}"
+echo "Starting QEMU VM: disk=${DISK_ABS} ssh=127.0.0.1:${SSH_PORT} vnc=127.0.0.1:${VNC_PORT} snapshot=${SNAPSHOT} secure_boot=${SECURE_BOOT}"
 
 if [[ "${caller_managed_ovmf}" == "1" ]]; then
     exec qemu-system-x86_64 "${qemu_args[@]}"

@@ -1,0 +1,8 @@
+# Blacklist nouveau and enable NVIDIA KMS + fbdev for COSMIC Wayland.
+# Keep simpledrm enabled so GPU-less VMs and non-NVIDIA fallback boots stay functional.
+kargs = [
+  "rd.driver.blacklist=nouveau",
+  "modprobe.blacklist=nouveau",
+  "nvidia-drm.modeset=1",
+  "nvidia-drm.fbdev=1",
+]

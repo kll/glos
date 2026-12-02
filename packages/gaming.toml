@@ -1,0 +1,66 @@
+# Milestone 2B gaming flavor package manifest (on top of common COSMIC base).
+# Parsed by scripts/install-packages.sh and scripts/stage-steam-i686.sh.
+
+[gaming]
+packages = [
+    "gamescope.x86_64",
+    "gamemode.x86_64",
+    "mangohud.x86_64",
+    "steam-devices",
+    "vulkan-tools.x86_64",
+]
+
+# Private 32-bit runtime slice staged into /usr/lib/i386-linux-gnu outside the host rpmdb.
+[steam_i686]
+packages = [
+    "glibc.i686",
+    "libgcc.i686",
+    "libstdc++.i686",
+    "libglvnd-glx.i686",
+    "libglvnd-egl.i686",
+    "libglvnd-gles.i686",
+    "libglvnd-opengl.i686",
+    "mesa-dri-drivers.i686",
+    "mesa-vulkan-drivers.i686",
+    "vulkan-loader.i686",
+    "pipewire-libs.i686",
+    "pipewire-alsa.i686",
+    "pulseaudio-libs.i686",
+    "openal-soft.i686",
+    "libX11.i686",
+    "libXtst.i686",
+    "libXScrnSaver.i686",
+    "libXrandr.i686",
+    "libXcursor.i686",
+    "libXi.i686",
+    "libXinerama.i686",
+    "libXxf86vm.i686",
+    "libXcomposite.i686",
+    "libXdamage.i686",
+    "libXfixes.i686",
+    "gtk2.i686",
+    "glib2.i686",
+    "nss.i686",
+    "NetworkManager-libnm.i686",
+    "systemd-libs.i686",
+    "libva.i686",
+    "libvdpau.i686",
+    "libusb1.i686",
+    "sdl2-compat.i686",
+    "SDL3.i686",
+    "bzip2-libs.i686",
+    "libcurl-minimal.i686",
+    "libxcrypt.i686",
+    "libxcrypt-compat.i686",
+    # Fedora 44 ships 32-bit MangoHud Vulkan/OpenGL layers; gamescope is x86_64-only upstream.
+    "mangohud.i686",
+]
+
+[forbidden]
+packages = [
+    "gnome-shell",
+    "mutter",
+    "gdm",
+    "xdg-desktop-portal-gnome",
+    "rpm-ostree",
+]

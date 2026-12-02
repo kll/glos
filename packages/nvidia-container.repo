@@ -1,0 +1,11 @@
+# Build-only NVIDIA Container Toolkit repository (enabled via --enablerepo during gaming-nvidia build).
+# Verified via signed repomd.xml (repo_gpgcheck=1) against the vendored NVIDIA Open Source Projects key
+# (fingerprint C95B 321B 61E8 8C18 09C4 F759 DDCA E044 F796 ECB0).
+[nvidia-container-toolkit]
+name=nvidia-container-toolkit
+baseurl=https://nvidia.github.io/libnvidia-container/stable/rpm/$basearch
+enabled=0
+repo_gpgcheck=1
+gpgcheck=0
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-nvidia-container-toolkit
+skip_if_unavailable=False

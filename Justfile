@@ -1,16 +1,27 @@
-image_name := "localhost/gelatinous-cosmic"
+image_name := "localhost/gelatinous"
 tag := env("IMAGE_TAG", "dev")
 
 default:
     @just --list
 
-build:
-    IMAGE_NAME="{{ image_name }}" IMAGE_TAG="{{ tag }}" ./scripts/build-image.sh
+kernel-cache-tag:
+    ./scripts/kernel-cache-tag.sh
 
-build-debug:
-    ENABLE_SSHD=1 IMAGE_NAME="{{ image_name }}" IMAGE_TAG=vm-test ./scripts/build-image.sh
+build-kernel-cache:
+    ./scripts/build-kernel-cache.sh
 
-disk ref="localhost/gelatinous-cosmic:vm-test":
+build flavor="work":
+    IMAGE_NAME="{{ image_name }}-{{ flavor }}" IMAGE_TAG="{{ tag }}" ./scripts/build-image.sh "{{ flavor }}"
+
+build-debug flavor="work":
+    ENABLE_SSHD=1 IMAGE_NAME="{{ image_name }}-{{ flavor }}" IMAGE_TAG=vm-test ./scripts/build-image.sh "{{ flavor }}"
+
+build-all: build-kernel-cache
+    ./scripts/build-image.sh work
+    ./scripts/build-image.sh gaming
+    ./scripts/build-image.sh gaming-nvidia
+
+disk ref="localhost/gelatinous-work:vm-test":
     ./scripts/build-disk.sh "{{ ref }}"
 
 boot-vm disk="output/bootable.raw":
