@@ -25,6 +25,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "Runner diagnostics:"
+uname -r || true
 nproc || true
 if command -v free >/dev/null 2>&1; then
     free -h
