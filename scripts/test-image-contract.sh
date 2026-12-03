@@ -284,7 +284,13 @@ if [[ -n "${bad_fs_modes}" ]]; then
     echo "${bad_fs_modes}" >&2
     exit 1
 fi
-echo "Contract check 4/6 OK: SELinux file contexts and 0555 /usr/{bin,lib,lib64} modes verified."
+world_writable="$(find /etc /usr -xdev ! -type l -perm -0002 || true)"
+if [[ -n "${world_writable}" ]]; then
+    echo "ERROR: unexpected world-writable path(s) under /etc or /usr:" >&2
+    echo "${world_writable}" >&2
+    exit 1
+fi
+echo "Contract check 4/6 OK: SELinux file contexts, 0555 /usr/{bin,lib,lib64}, and zero world-writable paths verified."
 
 # 5. Kernel, EFI Secure Boot chain, initramfs, and work hardening.
 mapfile -t kvers < <(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V)

@@ -26,7 +26,11 @@ trap cleanup EXIT
 
 echo "Runner diagnostics:"
 nproc || true
-free -h || true
+if command -v free >/dev/null 2>&1; then
+    free -h
+else
+    head -n 3 /proc/meminfo
+fi
 df -h || true
 podman --version
 

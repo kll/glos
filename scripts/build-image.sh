@@ -5,6 +5,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 
 ./scripts/check-pins.sh
+# GitLab Runner checks out repositories with umask 0000 (0777/0666) and Fedora user umask is 0002;
+# strip group/world write bits before COPY system_files/ so RPM-owned dirs and systemd units stay clean.
+chmod -R go-w system_files
 
 FLAVOR="${1:-${FLAVOR:-work}}"
 case "${FLAVOR}" in
