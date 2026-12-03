@@ -19,7 +19,7 @@ IMAGE_NAME="${IMAGE_NAME:-localhost/gelatinous-${FLAVOR}}"
 IMAGE_TAG="${IMAGE_TAG:-dev}"
 ENABLE_SSHD="${ENABLE_SSHD:-0}"
 VERSION="${VERSION:-${FLAVOR}-${IMAGE_TAG}-$(date -u +%Y%m%d)}"
-SHA_HEAD="$(git describe --always --dirty --abbrev=40 2>/dev/null || echo unknown)"
+SHA_HEAD="${SHA_HEAD:-$(git describe --always --dirty --abbrev=40 2>/dev/null || echo unknown)}"
 IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 REF="${IMAGE_NAME}:${IMAGE_TAG}"
 

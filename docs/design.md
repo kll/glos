@@ -56,13 +56,58 @@ hosted on **GitLab**:
   nested image paths under one project where convenient (e.g., `/work`,
   `/gaming`, `/gaming-nvidia`, `/kernel-cache`, `/packages`).
 - **CI/CD:** `.gitlab-ci.yml` + GitLab Runners.
-  - Note: GitLab.com shared SaaS runners have disk/timeout limits and no
-    `/dev/kvm`. Heavy kernel builds or hardware-accelerated QEMU E2E tests may
-    require local validation (`just boot-vm`) or a self-hosted runner with KVM.
-- **Image & repo signing:** Keyless Cosign signing via GitLab CI OIDC
-  (`id_tokens: SIGSTORE_ID_TOKEN`, issuer `https://gitlab.com`).
-- **Dependency pinning:** Digest-pinned `Containerfile` `ARG`s, kept current
-  with Renovate on GitLab.
+  - Note: GitLab.com shared SaaS runners (`saas-linux-small-amd64`: 2 vCPU, 8 GB
+    RAM, ~25–30 GB disk, no `/dev/kvm`) have tight storage and timeout budgets.
+    `scripts/ci-build-work.sh` probes real `overlay` and `fuse-overlayfs` mounts
+    before falling back to `vfs` with `BUILDAH_LAYERS=false` (so 3.5 GB layers
+    are not duplicated per instruction) and prunes build cache/dangling images
+    before pushing. Heavy kernel builds (`Containerfile.kernel`) and
+    hardware-accelerated QEMU E2E tests (`just verify-vm`) run locally or require
+    a self-hosted runner with `/dev/kvm`.
+- **Image & repo signing:** Keyless Cosign v3 signing via GitLab CI OIDC
+  (`id_tokens: SIGSTORE_ID_TOKEN`, issuer `https://gitlab.com`), using
+  `cgr.dev/chainguard/cosign` (since `ghcr.io/sigstore/cosign/cosign` is
+  distroless without `/bin/sh`). Because `registry.gitlab.com` supports OCI 1.1
+  manifest `subject` fields while not serving `/v2/.../referrers/<digest>`
+  (`404`), Cosign v3's `WriteReferrer` -> `commitManifest` automatically falls
+  back to OCI 1.1 referrers tags (`sha256-<hex>`), and `cosign verify`
+  auto-discovers the signature when given an immutable `@sha256:...` digest.
+- **Dependency pinning:** Digest-pinned `Containerfile` `ARG`s and `.gitlab-ci.yml`
+  job images, kept current via Mend Renovate (`renovate.json`) with daily
+  `platformAutomerge: true` updates for `work` base/helper images and `uupd`.
+
+### One-Time GitLab & Renovate Setup
+
+1. **Daily pipeline schedule (`main`):** In GitLab UI (*Build → Pipeline
+   schedules → New schedule*), create an active daily schedule targeting `main`
+   (for example `0 7 * * *` UTC, after Renovate's `before 6am` UTC window) so
+   `registry.gitlab.com/gelatinous/os/work:latest` picks up daily Fedora 44
+   RPM updates even when no image pins change.
+2. **Mend Renovate hosted app:** Enable `gelatinous/os` in the Mend Developer
+   Platform (`developer.mend.io`) for GitLab.com so `renovate.json` runs
+   without maintaining an in-repo `RENOVATE_TOKEN` or runner job. Ensure the
+   Renovate bot/app has permission to merge into `main` on green pipelines.
+3. **Branch & MR auto-merge settings:** Under *Settings → Merge requests*,
+   enable **Pipelines must succeed** so Renovate's `platformAutomerge` only
+   lands MRs after `lint-static`, SAST, Secret Detection, and `build-work`
+   (including `bootc container lint --fatal-warnings` and
+   `scripts/test-image-contract.sh`) pass.
+4. **Container Registry cleanup policy (recommended):** Under *Settings →
+   Packages and registries → Container registry*, configure an expiration
+   policy to prune older `sha-*` and `YYYYMMDD` tags while keeping `latest` and
+   recent signed releases.
+
+### End-User Sigstore Verification
+
+Resolve the current `work:latest` digest (or pin a dated tag) and verify its
+keyless Sigstore signature against the `main` branch pipeline identity:
+
+```bash
+DIGEST="$(skopeo inspect --format '{{.Digest}}' docker://registry.gitlab.com/gelatinous/os/work:latest)"
+cosign verify "registry.gitlab.com/gelatinous/os/work@${DIGEST}" \
+  --certificate-oidc-issuer "https://gitlab.com" \
+  --certificate-identity "https://gitlab.com/gelatinous/os//.gitlab-ci.yml@refs/heads/main"
+```
 
 ## Reference architecture: how Utahraptor works
 
@@ -214,11 +259,37 @@ flowchart LR
      under `registry.gitlab.com/gelatinous/os/packages` to Milestone 3 unless
      triggered sooner by CI/signing reproducibility needs or Fedora/Hummingbird
      ABI drift.
-4. **Milestone 3 — CI, signing, and install media:**
-   - Wire up `.gitlab-ci.yml` builds, OIDC/Cosign signing, Renovate digest
-     pinning, contract tests, and image-based install media modeled on
-     `projectbluefin/utah`'s ADR-0001 (`iso/raw/` + `gnome-setup` +
-     `systemd-sysinstall` with `greetd` autologin and `cosmic-initial-setup`).
+4. **Milestone 3A — `work`-only GitLab CI, contract tests, Cosign OIDC, and Renovate [Current]:**
+   - `.gitlab-ci.yml` runs GitLab SAST & Secret Detection, `scripts/check-static.sh`
+     (`bash -n`, `check-pins.sh`, JSON/TOML/digest-pin validation, Renovate regex
+     smoke check), builds `work` via `podman` (`scripts/ci-build-work.sh` +
+     `bootc container lint --fatal-warnings`), executes pre-push container
+     contract tests (`scripts/test-image-contract.sh`), publishes
+     `registry.gitlab.com/gelatinous/os/work` (`sha-*`, `YYYYMMDD`, `latest`)
+     on `main`/scheduled pipelines (MR pipelines validate without pushing), and
+     signs + verifies pushed digests keylessly with Cosign OIDC
+     (`id_tokens: SIGSTORE_ID_TOKEN`, `cgr.dev/chainguard/cosign`).
+   - **`gaming` / `gaming-nvidia` / `Containerfile.kernel` CI deferment:**
+     Kept out of `.gitlab-ci.yml` for now (while keeping local
+     `just build-kernel-cache`, `just build gaming`, and
+     `just build gaming-nvidia` intact). Re-enable CI builds for the gaming
+     flavors once upstream prebuilt OGC Fedora RPMs
+     (`ghcr.io/opengamingcollective/kernel-packages-fedora`) include the btrfs
+     `fs-verity` partial-folio fix (`dcf8811f63af`, expected in Linux `7.4+` /
+     `7.4.1-ogc*` or an upstream `7.3.x` backport), eliminating the need to
+     compile OGC from source in SaaS CI.
+   - `renovate.json` configures Mend Renovate (hosted GitLab.com app) to group
+     `BASE_IMAGE` (synced across `Containerfile` and `Containerfile.kernel`),
+     `BREW_IMAGE`, and `COMMON_IMAGE` daily, track `UUPD_VERSION`/`UUPD_SHA256`
+     via `github-release-attachments`, and auto-merge green MRs (`automerge: true`,
+     `platformAutomerge: true`).
+5. **Milestone 3B — Install media & physical hardware validation [Planned]:**
+   - Image-based install media modeled on `projectbluefin/utah`'s ADR-0001
+     (`iso/raw/` + `gnome-setup` + `systemd-sysinstall` with `greetd` autologin,
+     `cosmic-initial-setup`, and TPM2-bound LUKS2 encryption).
+   - Physical AMD/Intel/NVIDIA Turing+ hardware testing, re-enabling
+     `gaming`/`gaming-nvidia` CI once the `dcf8811f63af` prebuilt OGC RPM
+     criteria are met, and evaluating an OCI `packages` factory if triggered.
 
 ## Milestone 1 findings & remaining open questions
 
@@ -472,11 +543,13 @@ Explicit triggers to introduce a nested OCI package factory
   `ldconfig`, and COSMIC Wayland login succeeds (`80.0%` pixel diff). Physical
   AMD, Intel, and NVIDIA hardware validation remains open for Milestone 3.
 
-Still open for Milestone 3:
+Still open for Milestone 3B (and gaming CI re-enable):
 
-- `.gitlab-ci.yml` multi-stage build pipelines, keyless OIDC/Cosign signing,
-  and Renovate digest pinning (plus optional nested `registry.gitlab.com/gelatinous/os/packages`
-  RPM factory if triggered).
+- Re-enabling `gaming` / `gaming-nvidia` in `.gitlab-ci.yml` once upstream
+  prebuilt OGC Fedora RPMs (`ghcr.io/opengamingcollective/kernel-packages-fedora`)
+  ship the `dcf8811f63af` btrfs `fs-verity` partial-folio fix (Linux `7.4+` /
+  `7.4.1-ogc*` or a `7.3.x` backport), plus evaluating an optional nested
+  `registry.gitlab.com/gelatinous/os/packages` RPM factory if triggered.
 - Hardware validation on physical NVIDIA Turing+ / AMD / Intel hardware
   (full OGC module/firmware loading, GPU rendering, `nvidia-device-nodes` /
   PRIME / CDI container pass-through, native/Proton Steam launch, suspend/resume).

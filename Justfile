@@ -4,6 +4,12 @@ tag := env("IMAGE_TAG", "dev")
 default:
     @just --list
 
+check:
+    ./scripts/check-static.sh
+
+test-contract flavor="work" ref="localhost/gelatinous-work:dev":
+    ./scripts/test-image-contract.sh "{{ flavor }}" "{{ ref }}"
+
 kernel-cache-tag:
     ./scripts/kernel-cache-tag.sh
 

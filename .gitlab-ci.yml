@@ -1,17 +1,115 @@
-# You can override the included template(s) by including variable overrides
-# SAST customization: https://docs.gitlab.com/user/application_security/sast/#available-cicd-variables
-# Secret Detection customization: https://docs.gitlab.com/user/application_security/secret_detection/pipeline/configure/
-# Dependency Scanning customization: https://docs.gitlab.com/user/application_security/dependency_scanning/dependency_scanning_sbom/#customizing-analyzer-behavior
-# Container Scanning customization: https://docs.gitlab.com/user/application_security/container_scanning/#customizing-analyzer-behavior
-# Note that environment variables can be set in several places
-# See https://docs.gitlab.com/ci/variables/#cicd-variable-precedence
+# Milestone 3A: GitLab CI pipeline for the `work` flavor (`registry.gitlab.com/gelatinous/os/work`).
+#
+# Containerfile.kernel, `gaming`, and `gaming-nvidia` are intentionally deferred from CI until
+# upstream prebuilt OGC Fedora RPMs (`ghcr.io/opengamingcollective/kernel-packages-fedora`) include
+# the btrfs fs-verity partial-folio fix (`dcf8811f63af`, expected in Linux 7.4+ / 7.4.1-ogc* or an
+# upstream 7.3.x backport). Local `just build-kernel-cache`, `just build gaming`, and
+# `just build gaming-nvidia` paths remain intact for manual builds and QEMU verification.
+
 stages:
-- test
-- secret-detection
+  - lint
+  - test
+  - secret-detection
+  - build
+  - sign
+
+variables:
+  # Run SAST and Secret Detection inside merge_request_event pipelines without duplicating branch pipelines.
+  AST_ENABLE_MR_PIPELINES: "true"
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_COMMIT_BRANCH'
+
+include:
+  - template: Security/SAST.gitlab-ci.yml
+  - template: Security/Secret-Detection.gitlab-ci.yml
+
 sast:
   stage: test
-include:
-- template: Security/SAST.gitlab-ci.yml
-- template: Security/Secret-Detection.gitlab-ci.yml
+
 secret_detection:
   stage: secret-detection
+
+lint-static:
+  stage: lint
+  interruptible: true
+  image: quay.io/podman/stable:latest@sha256:598d4d738eaa173888c0af3f19fa188a786c6d4591b463459b151a8a2d4562a0
+  script:
+    - ./scripts/check-static.sh
+
+build-work:
+  stage: build
+  interruptible: true
+  timeout: 45m
+  needs:
+    - lint-static
+  image: quay.io/podman/stable:latest@sha256:598d4d738eaa173888c0af3f19fa188a786c6d4591b463459b151a8a2d4562a0
+  script:
+    - |
+      if [ "${CI_COMMIT_BRANCH:-}" = "${CI_DEFAULT_BRANCH}" ] && [ "${CI_PIPELINE_SOURCE}" != "merge_request_event" ]; then
+        PUBLISH=1
+      else
+        PUBLISH=0
+      fi
+      export PUBLISH
+      ./scripts/ci-build-work.sh
+  artifacts:
+    reports:
+      dotenv: work-image.env
+    expire_in: 1 day
+
+sign-work:
+  stage: sign
+  needs:
+    - job: build-work
+      artifacts: true
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE != "merge_request_event"'
+  image:
+    # Chainguard cosign image includes /bin/sh (unlike distroless ghcr.io/sigstore/cosign/cosign).
+    name: cgr.dev/chainguard/cosign:latest@sha256:5a0483b9f2b69ce8a2097f090e54a23d5db713ef8ae878a5e18aff96aadec95c
+    entrypoint: [""]
+  id_tokens:
+    SIGSTORE_ID_TOKEN:
+      aud: sigstore
+  variables:
+    COSIGN_YES: "true"
+  script:
+    - |
+      set -eu
+      if [ -z "${SIGSTORE_ID_TOKEN:-}" ]; then
+        echo "ERROR: SIGSTORE_ID_TOKEN was not issued by GitLab OIDC" >&2
+        exit 1
+      fi
+      if [ -z "${WORK_IMAGE_REF:-}" ] || ! printf '%s' "${WORK_IMAGE_REF}" | grep -Eq '^[^@]+@sha256:[a-f0-9]{64}$'; then
+        echo "ERROR: missing or malformed WORK_IMAGE_REF='${WORK_IMAGE_REF:-}'" >&2
+        exit 1
+      fi
+
+      DOCKER_CONFIG="$(mktemp -d)"
+      export DOCKER_CONFIG
+      trap 'rm -rf "${DOCKER_CONFIG}"' EXIT
+
+      printf '%s' "${CI_REGISTRY_PASSWORD}" | cosign login "${CI_REGISTRY}" -u "${CI_REGISTRY_USER}" --password-stdin
+      cosign sign --yes "${WORK_IMAGE_REF}"
+
+      attempt=1
+      while [ "${attempt}" -le 3 ]; do
+        if cosign verify "${WORK_IMAGE_REF}" \
+          --certificate-oidc-issuer "https://gitlab.com" \
+          --certificate-identity "https://gitlab.com/${CI_PROJECT_PATH}//.gitlab-ci.yml@refs/heads/${CI_DEFAULT_BRANCH}"; then
+          break
+        fi
+        if [ "${attempt}" -eq 3 ]; then
+          echo "ERROR: cosign verify failed after 3 attempts for ${WORK_IMAGE_REF}" >&2
+          exit 1
+        fi
+        attempt=$((attempt + 1))
+        sleep 5
+      done

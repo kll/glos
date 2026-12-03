@@ -1,6 +1,6 @@
 ARG BASE_IMAGE=quay.io/hummingbird-community/os-minimal:latest@sha256:3e84d368f37007499dde9b48dc4d4adede7baff4ca145ce2e677b44b64a040e4
-ARG BREW_IMAGE=ghcr.io/ublue-os/brew@sha256:5f432f48d8638406765feffbbb2f2f1e20c22a3e9e6d718605f40e67af18545c
-ARG COMMON_IMAGE=ghcr.io/projectbluefin/common@sha256:4c968a7faf23eddf751da6e5e4b4cbe92d4053f908d35506dd1a8d309c43092e
+ARG BREW_IMAGE=ghcr.io/ublue-os/brew:latest@sha256:5f432f48d8638406765feffbbb2f2f1e20c22a3e9e6d718605f40e67af18545c
+ARG COMMON_IMAGE=ghcr.io/projectbluefin/common:latest@sha256:4c968a7faf23eddf751da6e5e4b4cbe92d4053f908d35506dd1a8d309c43092e
 # Fail loudly if gaming/gaming-nvidia are built directly without passing KERNEL_CACHE_IMAGE.
 ARG KERNEL_CACHE_IMAGE=invalid.invalid/must-pass-kernel-cache-image:unset
 
@@ -19,6 +19,7 @@ RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fed
     /tmp/install-packages.sh /tmp/cosmic.toml
 
 # Layer 2: Stage allowlisted Bluefin common helpers and verified uupd binary.
+# Updated atomically as a pair by renovate.json (github-release-attachments); keep adjacent.
 ARG UUPD_VERSION=v1.5.9
 ARG UUPD_SHA256=b97b2cbf3475874ceb2f3175b2ceb842e49f7011e64419f4e9f8540f53d276a1
 RUN --mount=type=bind,from=common,source=/system_files/shared,target=/tmp/common-shared,ro \
