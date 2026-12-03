@@ -1,0 +1,6 @@
+# Fedora/Hummingbird kernels already enable CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y,
+# leave CONFIG_SLAB_MERGE_DEFAULT unset, and default x86_64 PTI to auto.
+# Note: lockdown=integrity disables hibernation on the work flavor.
+kargs = [
+  "lockdown=integrity",
+]

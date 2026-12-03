@@ -1,0 +1,16 @@
+[Unit]
+Description=Create NVIDIA character device nodes before display manager
+After=systemd-udevd.service systemd-modules-load.service
+Before=display-manager.service systemd-user-sessions.service nvidia-cdi-refresh.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/bin/sh -c 'for dev in /sys/bus/pci/devices/*; do [ -r "$$dev/vendor" ] && [ "$$(cat "$$dev/vendor")" = 0x10de ] || continue; case "$$(cat "$$dev/class" 2>/dev/null)" in 0x030000|0x030200|0x068000) exit 0 ;; esac; done; exit 1'
+ExecStart=/bin/sh -c 'i=0; for dev in /sys/bus/pci/devices/*; do [ -r "$$dev/vendor" ] && [ "$$(cat "$$dev/vendor")" = 0x10de ] || continue; case "$$(cat "$$dev/class" 2>/dev/null)" in 0x030000|0x030200|0x068000) /usr/bin/nvidia-modprobe -c "$$i" || exit 1; i=$$((i + 1)) ;; esac; done'
+ExecStart=/usr/bin/nvidia-modprobe -m
+ExecStart=/usr/bin/nvidia-modprobe -u
+ExecStart=/usr/bin/nvidia-ctk system create-device-nodes --control-devices
+
+[Install]
+WantedBy=multi-user.target graphical.target

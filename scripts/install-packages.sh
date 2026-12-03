@@ -2,11 +2,21 @@
 set -euo pipefail
 
 MANIFEST="${1:-/tmp/cosmic.toml}"
+if [[ $# -gt 0 ]]; then
+    shift
+fi
+if [[ $# -gt 0 ]]; then
+    sections=("$@")
+else
+    sections=(cosmic display_manager graphics desktop_plumbing cli_tools firmware)
+fi
 
 # Switch useradd default from Hummingbird's /var/home to /home BEFORE any
 # package %post runs semodule/genhomedircon, so /var/home keeps home_root_t
 # instead of regressing to default_t (projectbluefin/utah#261).
-sed -i 's|^HOME=/var/home$|HOME=/home|' /etc/default/useradd
+if grep -qx 'HOME=/var/home' /etc/default/useradd; then
+    sed -i 's|^HOME=/var/home$|HOME=/home|' /etc/default/useradd
+fi
 grep -qx 'HOME=/home' /etc/default/useradd
 
 parse_manifest_section() {
@@ -31,7 +41,7 @@ for section in sections:
 PY
 }
 
-pkg_list_raw="$(parse_manifest_section cosmic display_manager graphics desktop_plumbing cli_tools firmware)"
+pkg_list_raw="$(parse_manifest_section "${sections[@]}")"
 mapfile -t packages <<<"${pkg_list_raw}"
 
 forbidden_raw="$(parse_manifest_section forbidden)"
@@ -48,13 +58,23 @@ fi
 
 hum_before_file="$(mktemp)"
 hum_after_file="$(mktemp)"
-trap 'rm -f "${hum_before_file}" "${hum_after_file}"' EXIT
+keys_before_file="$(mktemp)"
+trap 'rm -f "${hum_before_file}" "${hum_after_file}" "${keys_before_file}"' EXIT
 rpm -qa --qf '%{NAME}.%{ARCH}\t%{RELEASE}\n' \
     | awk -F'\t' '$2 ~ /\.hum[0-9]+(\.|$)/ {print $1}' \
     | sort -u > "${hum_before_file}"
 if [[ ! -s "${hum_before_file}" ]]; then
     echo "ERROR: no Hummingbird (.hum*) base packages found before dnf5 install" >&2
     exit 1
+fi
+rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | sort -u > "${keys_before_file}" || true
+if [[ ! -f /usr/lib/gelatinous/base-gpg-pubkeys ]]; then
+    install -d /usr/lib/gelatinous
+    grep -v '^gpg-pubkey-36f612dc' "${keys_before_file}" > /usr/lib/gelatinous/base-gpg-pubkeys || true
+    if [[ ! -s /usr/lib/gelatinous/base-gpg-pubkeys ]]; then
+        echo "ERROR: failed to snapshot base rpmdb GPG pubkeys" >&2
+        exit 1
+    fi
 fi
 
 echo "Installing ${#packages[@]} manifest packages (weak deps and docs disabled)..."
@@ -136,7 +156,11 @@ if ! rpm -q --quiet podman; then
     exit 1
 fi
 
-# Remove the build-only Fedora 44 GPG pubkey from rpmdb so no build trust root ships.
+# Remove any build-only GPG pubkeys imported during this transaction (e.g., Fedora 44).
+mapfile -t new_keys < <(comm -13 "${keys_before_file}" <(rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | sort -u) || true)
+if [[ ${#new_keys[@]} -gt 0 ]]; then
+    rpm -e "${new_keys[@]}"
+fi
 mapfile -t fedora_keys < <(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep '^gpg-pubkey-36f612dc' || true)
 if [[ ${#fedora_keys[@]} -gt 0 ]]; then
     rpm -e "${fedora_keys[@]}"

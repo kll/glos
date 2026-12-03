@@ -1,0 +1,58 @@
+ARG BASE_IMAGE=quay.io/hummingbird-community/os-minimal:latest@sha256:3e84d368f37007499dde9b48dc4d4adede7baff4ca145ce2e677b44b64a040e4
+
+FROM ${BASE_IMAGE} AS builder
+
+ARG OGC_KERNEL_TAG=v7.3.6-ogc2
+ARG OGC_KERNEL_COMMIT=7a3cc79a446d0defb3cdf502a2a4d0fefb029e07
+ARG OGC_LOCALVERSION=-ogc2
+ARG NVIDIA_DRIVER_VERSION=620.73.04
+ARG NVIDIA_RUN_SHA256=b5f2e2d5da8435b32539304015b89bf7eb22fe0aec8cd6905b7a6e8a9f9b8f1b
+
+RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
+    --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
+    --mount=type=bind,source=packages/kernel-patches,target=/tmp/kernel-patches,ro \
+    --mount=type=bind,source=scripts/build-ogc-kernel.sh,target=/tmp/build-ogc-kernel.sh,ro \
+    --mount=type=bind,source=scripts/build-nvidia-modules.sh,target=/tmp/build-nvidia-modules.sh,ro \
+    --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
+    set -euo pipefail; \
+    dnf5 -y install --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
+        bc bison cpio elfutils-libelf-devel flex gcc git kmod make \
+        openssl openssl-devel pahole perl python3 rsync xz zstd && \
+    mkdir -p /cache-out && \
+    OGC_KERNEL_TAG="${OGC_KERNEL_TAG}" \
+    OGC_KERNEL_COMMIT="${OGC_KERNEL_COMMIT}" \
+    OGC_LOCALVERSION="${OGC_LOCALVERSION}" \
+    PATCH_DIR=/tmp/kernel-patches \
+    OUT_DIR=/cache-out \
+        /tmp/build-ogc-kernel.sh && \
+    NVIDIA_DRIVER_VERSION="${NVIDIA_DRIVER_VERSION}" \
+    NVIDIA_RUN_SHA256="${NVIDIA_RUN_SHA256}" \
+    OUT_DIR=/cache-out \
+        /tmp/build-nvidia-modules.sh && \
+    python3 - /cache-out/kernel-cache.json \
+        "${OGC_KERNEL_TAG}" "${OGC_KERNEL_COMMIT}" \
+        "$(cat /usr/lib/gelatinous/ogc-kernel-release)" \
+        "${NVIDIA_DRIVER_VERSION}" "${NVIDIA_RUN_SHA256}" <<'PY'
+import json, sys
+out, tag, commit, release, nv_ver, nv_sha = sys.argv[1:7]
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(
+        {
+            "ogc_tag": tag,
+            "ogc_commit": commit,
+            "ogc_release": release,
+            "nvidia_version": nv_ver,
+            "nvidia_sha256": nv_sha,
+        },
+        f,
+        indent=2,
+    )
+    f.write("\n")
+PY
+
+FROM scratch
+COPY --from=builder /cache-out /gelatinous-cache
+
+LABEL org.opencontainers.image.title="Gelatinous OS Kernel Cache"
+LABEL org.opencontainers.image.description="Prebuilt OGC kernel and NVIDIA open kernel modules for Gelatinous OS gaming images"
+LABEL org.opencontainers.image.source="https://gitlab.com/gelatinous/os"

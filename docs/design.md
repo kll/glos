@@ -139,18 +139,21 @@ OCI image:
 
 | Image | Base | Extra layer | Kernel |
 |---|---|---|---|
-| `work` | common COSMIC base | hardening config | Hummingbird / Fedora signed kernel (`7.3.6+`, Secure Boot ready) |
-| `gaming` | common COSMIC base | Dakota-style isolated native Steam (private 32-bit runtime outside host rpmdb), `x86_64` `gamescope`/`gamemode`/`mangohud`, controller rules | OGC kernel (from kernel cache) |
-| `gaming-nvidia` | `gaming` | NVIDIA userspace (`--no-kernel-module --install-libglvnd`), `nvidia-container-toolkit`, `libva-nvidia-driver` | OGC kernel + NVIDIA open modules (from kernel cache) |
+| `work` | common COSMIC base | hardening config (kargs, sysctl, modprobe) | Hummingbird / Fedora signed kernel (`7.3.6+`, Secure Boot ready) |
+| `gaming` | common COSMIC base | Dakota-style isolated native Steam (`steam-launcher` + private 32-bit runtime outside host rpmdb via `ld.so.conf.d`), `x86_64` `gamescope`/`gamemode`/`mangohud` + `mangohud.i686`, controller rules | OGC kernel (from kernel cache) |
+| `gaming-nvidia` | `gaming-base` | NVIDIA userspace (`--no-kernel-module --no-install-libglvnd --no-libglx-indirect --no-systemd --compat32-libdir=lib/i386-linux-gnu`), `nvidia-device-nodes.service`, `nvidia-container-toolkit`, `libva-nvidia-driver` | OGC kernel + NVIDIA open modules (from kernel cache) |
 
 ```mermaid
 flowchart LR
   hum[Fedora Hummingbird<br/>os-minimal 7.3.6+] --> base[common COSMIC base<br/>COSMIC + firmware + btrfs + brew + ujust + uupd]
   pkgs[Fedora 44 / packages OCI<br/>COSMIC RPMs bind-mounted] --> base
   base --> work[work<br/>signed Fedora kernel + SELinux + Secure Boot]
-  base --> kcache[Containerfile.kernel<br/>OGC + NVIDIA open modules]
-  kcache --> gaming[gaming<br/>isolated native Steam + gamescope + OGC kernel]
-  gaming --> gnv[gaming-nvidia<br/>NVIDIA userspace + container-toolkit + open modules]
+  hum --> kcache[Containerfile.kernel<br/>OGC + NVIDIA open modules]
+  base --> gbase[gaming-base<br/>OGC kernel + gaming RPMs + Steam/i686 slice]
+  kcache --> gbase
+  gbase --> gaming[gaming<br/>finalized OGC + isolated native Steam]
+  gbase --> gnv[gaming-nvidia<br/>NVIDIA userspace + container-toolkit + open modules]
+  kcache --> gnv
 ```
 
 ## Security hardening (`work` image)
@@ -164,10 +167,19 @@ flowchart LR
     out-of-tree kmods like `v4l2loopback` on `work`).
   - For **`gaming` / `gaming-nvidia`**: OGC kernel + out-of-tree NVIDIA modules
     remain unsigned (`projectbluefin/utah#1381`) and require Secure Boot off or
-    a custom MOK until upstream signing is available.
-- **Other hardening:** Read-only composefs `/usr` via `bootc` on `btrfs`,
-  TPM2-bound LUKS2 encryption, `bootc container lint --fatal-warnings`, rootless
-  Podman, Flatpak sandboxing.
+    a custom MOK until upstream signing is available. Because
+    `CONFIG_SECURITY_LOCKDOWN_LSM=y` selects `CONFIG_MODULE_SIG=y` while
+    `CONFIG_MODULE_SIG_ALL` is disabled in the OGC/NVIDIA build, unsigned OGC
+    and NVIDIA `.ko.zst` modules log a `"module verification failed ... tainting
+    kernel"` (taint `E`) notice on first load until upstream signing is added.
+- **Other hardening:** Read-only composefs `/usr` via `bootc` on `btrfs`, kernel
+  `lockdown=integrity` (note: this disables hibernation on `work`), loose
+  reverse-path filtering (`rp_filter=2`) + kernel/network sysctl hardening,
+  modprobe blacklisting of unused legacy protocols/filesystems (including `hfs` /
+  `hfsplus`, which disables mounting legacy Mac media on `work`),
+  `bootc container lint --fatal-warnings`, rootless Podman, and Flatpak
+  sandboxing. (TPM2-bound LUKS2 encryption is a Milestone 3 install-media
+  target, not yet wired in the base OS images.)
 
 ## Phased rollout
 
@@ -188,14 +200,20 @@ flowchart LR
      self-owned `uupd` (`v1.5.9`).
    - Regenerate initramfs with `btrfs` + early CPU microcode and verify
      `btrfs` + composefs installs in QEMU/KVM under SELinux **Enforcing**.
-3. **Milestone 2B — Kernel cache, flavors, & packaging architecture:**
-   - Introduce `Containerfile.kernel` (OGC kernel + NVIDIA open modules only)
+3. **Milestone 2B — Kernel cache, flavors, & packaging architecture [Complete (QEMU/KVM verified; physical hardware testing in Milestone 3)]:**
+   - Introduce `Containerfile.kernel` (OGC `v7.3.6-ogc2` seeded from
+     Hummingbird's Fedora 7.3.6 `.config` + NVIDIA `620.73.04` open modules)
      and multi-stage `work`, `gaming` (Dakota-style isolated native Steam +
-     private 32-bit runtime outside the host rpmdb + `x86_64`
-     `gamescope`/`gamemode`/`mangohud`), and `gaming-nvidia` targets.
-   - Decide whether to keep bind-mounted Fedora repos or introduce an OCI RPM
-     package factory (nested under `registry.gitlab.com/gelatinous/os/packages`
-     vs. a separate repo).
+     private `/usr/lib/i386-linux-gnu` runtime outside the host rpmdb + `x86_64`
+     `gamescope`/`gamemode`/`mangohud`/`vulkan-tools` + `mangohud.i686`), and
+     `gaming-nvidia` targets (`work` ordered ahead of `kernel-cache` in
+     `Containerfile` so it builds without requiring the kernel cache).
+   - Keep build-only bind-mounted Fedora 44 repos (`priority=90` behind
+     Hummingbird `priority=10`, strict `.hum*` base preservation check, and
+     rpmdb pubkey leak gate) for Milestone 2B; defer an OCI RPM package factory
+     under `registry.gitlab.com/gelatinous/os/packages` to Milestone 3 unless
+     triggered sooner by CI/signing reproducibility needs or Fedora/Hummingbird
+     ABI drift.
 4. **Milestone 3 — CI, signing, and install media:**
    - Wire up `.gitlab-ci.yml` builds, OIDC/Cosign signing, Renovate digest
      pinning, contract tests, and image-based install media modeled on
@@ -258,9 +276,12 @@ Verified during Milestone 1 (2026-11-29):
   the OGC kernel `v7.1.8-ogc1`). Therefore `gaming` adopts **Option 2
   (Dakota-style isolated native Steam)**: extract Valve's versioned
   `steam-launcher` `.deb` plus a private 32-bit runtime prefix outside the
-  host rpmdb (injected via `LD_LIBRARY_PATH` in `bin_steam.sh`, modeled on
-  `projectbluefin/dakota`'s `elements/gaming/steam-native.bst`), alongside host
-  `x86_64` `gamescope`, `gamemode`, `mangohud`, controller rules, and OGC.
+  host rpmdb (registered globally in `ld.so.cache` via
+  `/etc/ld.so.conf.d/00-i386-linux-gnu.conf`, rather than prepending
+  `LD_LIBRARY_PATH` in `bin_steam.sh` so pressure-vessel/Steam runtime choices
+  stay intact, modeled on `projectbluefin/dakota`'s `elements/gaming/steam-native.bst`),
+  alongside host `x86_64` `gamescope`, `gamemode`, `mangohud`, `mangohud.i686`,
+  controller rules, and OGC.
 - **Universal Blue reuse & `uupd` ownership:** `ghcr.io/ublue-os/brew` is
   DE-agnostic (only `01-homebrew.preset` is dropped so our preset keeps
   `brew-update.timer` / `brew-upgrade.timer` disabled). `ghcr.io/projectbluefin/common`
@@ -329,16 +350,138 @@ Verified during Milestone 1 (2026-11-29):
   `brew-upgrade.timer` disabled), `flathub` remote (no `fedora` remote),
   `distrobox 1.8.2.5`, and rootless `podman 6.2.1` (`rootless=true`).
 
-Still open for Milestones 2B & 3:
+### Packaging architecture decision (Milestone 2B)
 
-- Exact build/extraction recipe for the private 32-bit runtime slice in
-  **Option 2** (Fedora 44/FDSDK `i686` extraction stage + Mesa/Vulkan/GL
-  symlink verification for native Steam on Hummingbird).
-- Whether to keep bind-mounted Fedora 44 repos or introduce an OCI RPM package
-  factory (nested under `registry.gitlab.com/gelatinous/os/packages` vs. a
-  separate repo).
+For Milestone 2B, Gelatinous OS **keeps build-only bind-mounted Fedora 44 repos**
+(`packages/fedora-44.repo` at `priority=90` behind Hummingbird `priority=10`,
+plus `packages/nvidia-container.repo` with `repo_gpgcheck=1` enabled only for
+`gaming-nvidia`), combined with pre/post-transaction `.hum*` enforcement and
+build-time erasure/lint checks for leaked `.repo` files or `gpg-pubkey` entries.
+
+Rationale:
+- Hummingbird `os-minimal` and Fedora 44 resolve cleanly without mutating any
+  `.hum*` core package (626–658 host RPMs across the three flavors; `systemd`,
+  `glibc`, and `podman` remain Hummingbird `.hum*` builds).
+- The only multi-arch friction (`i686` Steam runtime) is already isolated into
+  `/usr/lib/i386-linux-gnu` via RPM extraction outside the host rpmdb, and the
+  only custom kernel/driver builds (`v7.3.6-ogc2` and NVIDIA `620.73.04` open
+  modules) live cleanly in `Containerfile.kernel`.
+- Standing up a separate OCI `createrepo_c` package factory before CI/Cosign
+  signing is wired up would add maintenance overhead without fixing any current
+  build or runtime defect.
+
+Explicit triggers to introduce a nested OCI package factory
+(`registry.gitlab.com/gelatinous/os/packages`) in Milestone 3 or later:
+1. Reproducible CI snapshots/mirror pinning and OIDC/Cosign verification of a
+   fixed package set across multi-arch/multi-runner builds become necessary.
+2. We need to rebuild or patch COSMIC/gaming RPMs locally rather than consuming
+   stock Fedora 44 builds.
+3. Upstream Fedora 44 SONAME/ABI divergence from Hummingbird forces custom-built
+   compatibility RPMs.
+
+### Verified during Milestone 2B (2026-12-01)
+
+- **Content-addressed kernel cache (`Containerfile.kernel`, `752 MB`):**
+  `localhost/gelatinous-kernel-cache:3288ca86255804bc` compiles
+  `OpenGamingCollective/linux` `v7.3.6-ogc2` (pinned commit
+  `7a3cc79a446d0defb3cdf502a2a4d0fefb029e07`, `release=7.3.6-ogc2`) with the
+  upstream mainline btrfs fs-verity fix (`254e15591ee4` / `dcf8811f63af`,
+  switching `btrfs_verify_folio()` from `fsverity_verify_folio()` to
+  `fsverity_verify_blocks()` — required because `v7.3.6-ogc2` still carried the
+  pre-fix bug on compressed btrfs composefs reads). Instead of starting from a
+  stripped `x86_64_defconfig`, `scripts/build-ogc-kernel.sh` seeds `.config` from
+  Hummingbird's `7.3.6-200.fc44.x86_64` config, preserving full hardware support
+  (**4,900 `.ko.zst` modules**, `161 MB` installed, `0` plain `.ko` via
+  `CONFIG_MODULE_COMPRESS=y`, `CONFIG_MODULE_COMPRESS_ZSTD=y`, and
+  `CONFIG_MODULE_COMPRESS_ALL=y`) — compressed firmware loading
+  (`CONFIG_FW_LOADER_COMPRESS{_XZ,_ZSTD}=y` for `.xz`/`.zst` `amdgpu`/`i915`/`iwlwifi`
+  firmware), HDA/SOF/ACP audio, MediaTek/Realtek/Qualcomm/Intel Wi-Fi &
+  Bluetooth, I2C-HID touchpads, KVM/VFIO, WireGuard, USB4, sensors, `MEMCG`,
+  `PSI`, `TRANSPARENT_HUGEPAGE`, `LRU_GEN`, `AMD_PMC`, `ZRAM`, `BPF_LSM`,
+  `SCHED_CLASS_EXT=y`, `NTSYNC=m`/`=y`, `ANDROID_BINDERFS=y`, `IA32_EMULATION=y`,
+  `CONFIG_DRM_I915=m` (preventing `xe.ko` BTF collisions with `vmlinux`),
+  `CGROUP_DEBUG` disabled, and SELinux LSM enabled. Rust/KUnit/BPF-preload and
+  `MODULE_SIG_ALL` are disabled (`SECURITY_LOCKDOWN_LSM` still selects
+  `CONFIG_MODULE_SIG=y`, causing expected taint `E` on unsigned module load),
+  and `scripts/install-ogc-kernel.sh` cross-checks `kernel-cache.json` against
+  `Containerfile` `ARG`s. Also compiles NVIDIA `620.73.04` `kernel-open` modules
+  (`nvidia`, `nvidia-modeset`, `nvidia-drm`, `nvidia-uvm`, `nvidia-peermem`;
+  `.run` SHA-256 verified), stripped with `strip --strip-debug` and compressed
+  with `zstd` (**5 `.ko.zst` modules**, `13 MB` installed, `0` plain `.ko`)
+  into `nvidia-modules-7.3.6-ogc2.tar`.
+- **`work` flavor (`3.71 GB`, `626` RPMs, `4,788` modules):** Built
+  independently ahead of `kernel-cache`, retains Hummingbird's Fedora-signed
+  kernel (`7.3.6-200.fc44.x86_64`, `143 MB` modules) with zero out-of-tree
+  `/extra/*.ko*` modules, adds `10-work-hardening.toml` (`lockdown=integrity`,
+  relying on Fedora's compiled-in `CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y`, non-merged
+  slabs, and default PTI `auto`; note `lockdown=integrity` disables hibernation),
+  `60-gelatinous-work-hardening.conf` sysctls (`rp_filter=2` loose RPF and user
+  namespaces kept open so Tailscale exit nodes, Flatpak, Podman, and Distrobox
+  work cleanly), and modprobe blacklists (including `hfs`/`hfsplus`, preventing
+  Mac HFS/HFS+ mounts). Passes `bootc container lint --fatal-warnings`,
+  preserves `0555` modes on `/usr/{bin,lib,lib64}`, and passes `SECURE_BOOT=1`
+  QEMU/KVM (`OVMF_{CODE,VARS}.secboot.fd`, SMM enabled): `SecureBoot` efivar `1`,
+  `lockdown=[integrity]`, `rp_filter=2` + hardened sysctls verified, SELinux
+  **Enforcing** with 0 AVC denials pre- and post-login, `btrfs` `/sysroot`, and
+  COSMIC Wayland login (`79.9%` pixel diff).
+- **`gaming` flavor (`4.63 GB`, `647` RPMs, `4,900` `.ko.zst` modules):**
+  Replaces only the allowlisted kernel RPMs with `7.3.6-ogc2` (verifying zero
+  collateral package removals and full `.hum*` preservation), installs
+  `gamescope 3.16.31`, `gamemode 1.8.2`, `mangohud 0.8.3~rc1`, `steam-devices`,
+  and `vulkan-tools 1.4.341.0` (`mangohud` pulls `spdlog` requiring `libfmt.so.11`,
+  cleanly selecting Hummingbird `.hum1` builds `fmt 11.2.0-4.1.hum1` and
+  `dnf5 5.4.2.1-4.hum1`), and stages Valve's `steam-launcher 1.0.0.87` +
+  extracted Fedora 44 `.i686` runtime (including `mangohud.i686` + rewritten
+  `MangoHud.x86.json`; Fedora 44 `gamescope` is `x86_64`-only) into
+  `/usr/lib/i386-linux-gnu` and `/usr/lib/ld-linux.so.2` (`ld_so_t` / `lib_t`,
+  zero `i686` RPMs in host rpmdb, zero `LD_LIBRARY_PATH` override in
+  `bin_steam.sh`, exposed globally via `/etc/ld.so.conf.d/00-i386-linux-gnu.conf`,
+  `/usr/{bin,lib,lib64}` modes `0555`, top-level `/usr/lib` guarded against
+  unowned files/symlinks). Passes `bootc container lint --fatal-warnings` and
+  QEMU/KVM verification on `7.3.6-ogc2` with `sched_ext`, `memory` cgroup v2
+  controller, `FW_LOADER_COMPRESS*`/`MODULE_COMPRESS_ALL`/`SND_HDA_CODEC_REALTEK`/`I2C_HID_ACPI`,
+  only `.ko.zst` modules present (`0` plain `.ko`), `NTSYNC`,
+  `ANDROID_BINDERFS`, 0 btrfs `FILE CORRUPTED` errors, verified 32-bit dynamic
+  linking via `ldconfig` + `/usr/lib/ld-linux.so.2 --list` (without
+  `--library-path`), SELinux **Enforcing** with 0 AVC denials, and COSMIC
+  Wayland login (`80.0%` pixel diff).
+- **`gaming-nvidia` flavor (`6.54 GB`, `658` RPMs, `4,905` `.ko.zst` modules):**
+  Built `FROM gaming-base`, unpacks prebuilt stripped/zstd `620.73.04`
+  `kernel-open` modules (`13 MB` in `/extra/nvidia`, verified against
+  `kernel-cache.json`), installs NVIDIA userspace with `--no-kernel-module
+  --no-install-libglvnd --no-libglx-indirect --no-systemd
+  --glvnd-egl-config-path=/usr/share/glvnd/egl_vendor.d
+  --compat32-libdir=lib/i386-linux-gnu` (keeping `rpm -V libglvnd* mesa-libGL`
+  clean and removing the installer's stray unowned `/usr/lib/libGL.so.1`
+  symlink so `ldconfig` has no `/lib/libGL.so*` entry), drops setuid root on
+  `nvidia-modprobe` (`0755`) in favor of a dedicated `nvidia-device-nodes.service`
+  + `60-gelatinous-nvidia-device-nodes.rules` udev rule ordered
+  `Before=display-manager.service systemd-user-sessions.service
+  nvidia-cdi-refresh.service`, removes `nvidia-installer`/`nvidia-uninstall`,
+  relocates `nvidia_icd_vksc.json` to `/usr/share/vulkansc/icd.d/`, installs
+  Vulkan ICD/layers, D-Bus policy, sleep hook & intentional `nvidia-suspend-nofreeze.conf`
+  drop-ins (to avoid sleep VT deadlocks on NVIDIA hosts), `libva-nvidia-driver
+  0.0.18`, and `nvidia-container-toolkit 1.20.2` (with exact base `gpg-pubkey`
+  snapshot equality check in `clean-stage.sh`), and gates both
+  `nvidia-device-nodes.service` and `nvidia-cdi-refresh.service` on PCI
+  `0x10de` `ExecCondition=` (leaving unenabled `nvidia-powerd.service` disabled).
+  Passes `bootc container lint --fatal-warnings` and QEMU/KVM verification:
+  GPU-less VM boots with 0 failed units (`nvidia-device-nodes.service` and
+  `nvidia-cdi-refresh.service` cleanly `inactive`), 0 AVC denials pre- and
+  post-login, 32-bit `libGLX_nvidia.so.0` and `libEGL_nvidia.so.0` resolved via
+  `ldconfig`, and COSMIC Wayland login succeeds (`80.0%` pixel diff). Physical
+  AMD, Intel, and NVIDIA hardware validation remains open for Milestone 3.
+
+Still open for Milestone 3:
+
+- `.gitlab-ci.yml` multi-stage build pipelines, keyless OIDC/Cosign signing,
+  and Renovate digest pinning (plus optional nested `registry.gitlab.com/gelatinous/os/packages`
+  RPM factory if triggered).
+- Hardware validation on physical NVIDIA Turing+ / AMD / Intel hardware
+  (full OGC module/firmware loading, GPU rendering, `nvidia-device-nodes` /
+  PRIME / CDI container pass-through, native/Proton Steam launch, suspend/resume).
 - End-to-end validation of ADR-0001 `gnome-setup` + `systemd-sysinstall` +
-  `cosmic-initial-setup` on COSMIC live install media.
+  `cosmic-initial-setup` + TPM2-bound LUKS2 on COSMIC live install media.
 
 ## Upstream references
 

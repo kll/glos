@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Rebuild initramfs with btrfs and early CPU microcode for the single installed kernel.
+mapfile -t kvers < <(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V)
+if [[ ${#kvers[@]} -ne 1 ]]; then
+    echo "ERROR: expected exactly 1 kernel tree under /usr/lib/modules, found: ${kvers[*]:-none}" >&2
+    exit 1
+fi
+kver="${kvers[0]}"
+initramfs="/usr/lib/modules/${kver}/initramfs.img"
+
+mkdir -p /var/roothome
+dracut --no-hostonly --reproducible --zstd --tmpdir /tmp --kver "${kver}" --force "${initramfs}"
+rm -rf /var/roothome /tmp/dracut.*
+
+modules="$(lsinitrd -m "${initramfs}")"
+for mod in btrfs ostree bootc virtiofs; do
+    if ! grep -qx "${mod}" <<<"${modules}"; then
+        echo "ERROR: ${initramfs} is missing dracut module '${mod}'" >&2
+        exit 1
+    fi
+done
+
+listing="$(lsinitrd "${initramfs}")"
+kconfig="/usr/lib/modules/${kver}/config"
+if grep -qx 'CONFIG_BTRFS_FS=y' "${kconfig}"; then
+    if ! grep -Eq '(^| )usr/(s)?bin/btrfs$' <<<"${listing}"; then
+        echo "ERROR: ${initramfs} is missing btrfs userspace binary" >&2
+        exit 1
+    fi
+elif grep -qx 'CONFIG_BTRFS_FS=m' "${kconfig}"; then
+    if ! grep -Eq 'kernel/fs/btrfs/btrfs\.ko(\.(xz|zst|gz))?$' <<<"${listing}"; then
+        echo "ERROR: ${initramfs} is missing btrfs.ko" >&2
+        exit 1
+    fi
+else
+    echo "ERROR: ${kconfig} lacks CONFIG_BTRFS_FS=y|m" >&2
+    exit 1
+fi
+if ! grep -Eq '(^| )usr/lib/systemd/systemd-volatile-root$' <<<"${listing}"; then
+    echo "ERROR: ${initramfs} is missing systemd-volatile-root" >&2
+    exit 1
+fi
+for vendor in AuthenticAMD GenuineIntel; do
+    if ! grep -q "kernel/x86/microcode/${vendor}\.bin" <<<"${listing}"; then
+        echo "ERROR: ${initramfs} is missing ${vendor} early microcode" >&2
+        exit 1
+    fi
+done
+echo "Initramfs verified (${initramfs}): btrfs, bootc, ostree, virtiofs, and CPU microcode present"

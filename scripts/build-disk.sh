@@ -2,14 +2,15 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-IMAGE_REF="${1:-${IMAGE_REF:-localhost/gelatinous-cosmic:vm-test}}"
+IMAGE_REF="${1:-${IMAGE_REF:-localhost/gelatinous-work:vm-test}}"
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/output}"
 DISK_SIZE="${DISK_SIZE:-20G}"
 FILESYSTEM="${FILESYSTEM:-btrfs}"
-TARGET_IMGREF="${TARGET_IMGREF:-registry.gitlab.com/gelatinous/os/cosmic:dev}"
 ROOTFUL="${ROOTFUL:-0}"
 VM_SERIAL_KARG="${VM_SERIAL_KARG:-1}"
 INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-45m}"
+INSTALL_VM_RAM="${INSTALL_VM_RAM:-4G}"
+INSTALL_SCRATCH_SIZE="${INSTALL_SCRATCH_SIZE:-10G}"
 
 if [[ -z "${INJECT_SSH_KEY+x}" ]]; then
     if [[ "${IMAGE_REF}" == *:vm-test ]]; then
@@ -23,6 +24,9 @@ if ! podman image exists "${IMAGE_REF}"; then
     echo "ERROR: image '${IMAGE_REF}' not found in local podman storage" >&2
     exit 1
 fi
+
+flavor_label="$(podman inspect "${IMAGE_REF}" --format '{{ index .Config.Labels "io.gelatinous.flavor" }}' || true)"
+TARGET_IMGREF="${TARGET_IMGREF:-registry.gitlab.com/gelatinous/os/${flavor_label:-cosmic}:dev}"
 
 mkdir -p "${OUT_DIR}"
 OUT_DIR_ABS="$(realpath "${OUT_DIR}")"
@@ -196,20 +200,26 @@ source /run/work/install.env
 
 rc=1
 finish() {
+    set +e
+    sync
+    umount /var/tmp 2>/dev/null || true
     echo "${rc}" > /run/work/install.rc
     sync
 }
 trap finish EXIT
 
-# Provide writable /var/tmp with generous space for OCI unpacking.
-mkdir -p /var/tmp
-mount -t tmpfs -o size=6G tmpfs /var/tmp
-
-for _ in $(seq 1 30); do
-    [[ -b /dev/vda ]] && break
-    sleep 0.5
+# Use disk-backed scratch (/dev/vdb) for /var/tmp so large OCI images do not OOM 16 GB hosts.
+for dev in /dev/vda /dev/vdb; do
+    for _ in $(seq 1 30); do
+        [[ -b "${dev}" ]] && break
+        sleep 0.5
+    done
+    [[ -b "${dev}" ]] || { echo "ERROR: ${dev} did not appear" >&2; exit 1; }
 done
-[[ -b /dev/vda ]] || { echo "ERROR: /dev/vda did not appear" >&2; exit 1; }
+
+mkdir -p /var/tmp
+mkfs.ext4 -q -F /dev/vdb
+mount /dev/vdb /var/tmp
 
 echo "Installer SELinux mode: $(getenforce 2>/dev/null || echo unknown)"
 bootc_args=(
@@ -309,7 +319,10 @@ for sock in "${TMPDIR_WORK}/rootfs.sock" "${TMPDIR_WORK}/work.sock"; do
     fi
 done
 
-echo "Running rootless KVM bootc installer into ${DISK} (timeout=${INSTALL_TIMEOUT}, log=${TMPDIR_WORK}/qemu-installer.log)..."
+rm -f "${TMPDIR_WORK}/scratch.raw"
+truncate -s "${INSTALL_SCRATCH_SIZE}" "${TMPDIR_WORK}/scratch.raw"
+
+echo "Running rootless KVM bootc installer into ${DISK} (ram=${INSTALL_VM_RAM}, scratch=${INSTALL_SCRATCH_SIZE}, timeout=${INSTALL_TIMEOUT}, log=${TMPDIR_WORK}/qemu-installer.log)..."
 qemu_rc=0
 # selinux=1 enforcing=0 loads the SELinux policy so bootc writes real target
 # xattrs onto the disk without enforcing against the ephemeral virtiofs installer.
@@ -317,8 +330,8 @@ timeout --foreground "${INSTALL_TIMEOUT}" qemu-system-x86_64 \
     -machine q35,accel=kvm,memory-backend=mem \
     -cpu host \
     -smp 4 \
-    -m 8G \
-    -object memory-backend-memfd,id=mem,size=8G,share=on \
+    -m "${INSTALL_VM_RAM}" \
+    -object "memory-backend-memfd,id=mem,size=${INSTALL_VM_RAM},share=on" \
     -kernel "${TMPDIR_WORK}/vmlinuz" \
     -initrd "${TMPDIR_WORK}/initramfs.img" \
     -chardev "socket,id=char0,path=${TMPDIR_WORK}/rootfs.sock" \
@@ -326,6 +339,7 @@ timeout --foreground "${INSTALL_TIMEOUT}" qemu-system-x86_64 \
     -chardev "socket,id=char1,path=${TMPDIR_WORK}/work.sock" \
     -device "vhost-user-fs-pci,queue-size=1024,chardev=char1,tag=work" \
     -drive "file=${DISK},format=raw,if=virtio,cache=writeback" \
+    -drive "file=${TMPDIR_WORK}/scratch.raw,format=raw,if=virtio,cache=writeback" \
     -nographic \
     -no-reboot \
     -append "console=ttyS0 root=virtiofs:rootfs ro systemd.volatile=overlay selinux=1 enforcing=0 systemd.mask=systemd-remount-fs.service systemd.unit=kernel-command-line.target systemd.mount-extra=work:/run/work:virtiofs:defaults systemd.run=/run/work/install.sh systemd.run_success_action=poweroff systemd.run_failure_action=poweroff rd.emergency=poweroff systemd.crash_action=poweroff" \

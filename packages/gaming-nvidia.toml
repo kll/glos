@@ -1,0 +1,21 @@
+# Milestone 2B gaming-nvidia flavor RPM additions (on top of gaming).
+# Parsed by scripts/install-nvidia.sh.
+
+[nvidia_fedora]
+packages = [
+    "libva-nvidia-driver.x86_64",
+]
+
+[nvidia_toolkit]
+packages = [
+    "nvidia-container-toolkit",
+]
+
+[forbidden]
+packages = [
+    "gnome-shell",
+    "mutter",
+    "gdm",
+    "xdg-desktop-portal-gnome",
+    "rpm-ostree",
+]

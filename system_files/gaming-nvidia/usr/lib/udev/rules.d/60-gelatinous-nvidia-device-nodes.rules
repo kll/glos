@@ -1,0 +1,2 @@
+# Trigger nvidia-device-nodes.service on nvidia module load/hotplug independently of CDI tooling.
+ACTION=="add", SUBSYSTEM=="module", KERNEL=="nvidia", TAG+="systemd", ENV{SYSTEMD_WANTS}+="nvidia-device-nodes.service"

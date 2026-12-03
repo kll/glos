@@ -18,7 +18,7 @@ clear_dir() {
     done < <(find "${dir}" -mindepth 1 -maxdepth 1 -print0)
 }
 
-# Strip build-time /var residue (logs, libdnf5, etc.).
+# Strip build-time /var residue (logs, libdnf5, nvidia-installer.log, etc.).
 find /var/* -maxdepth 0 -type d ! -name cache -exec rm -fr {} +
 prune_var_cache
 
@@ -51,15 +51,30 @@ if [[ -n "${fc_cache}" ]]; then
     prune_var_cache
 fi
 
-# Guard against leaking build-only Fedora repo definitions or GPG pubkeys into the image.
-if compgen -G '/etc/yum.repos.d/*fedora*' >/dev/null; then
-    echo "ERROR: Fedora repo definitions leaked into /etc/yum.repos.d/" >&2
+# Guard against leaking build-only repo definitions or extra GPG pubkeys into the image.
+if compgen -G '/etc/yum.repos.d/*fedora*' >/dev/null || \
+   compgen -G '/etc/yum.repos.d/*nvidia*' >/dev/null; then
+    echo "ERROR: build-only repo definitions leaked into /etc/yum.repos.d/" >&2
     ls -la /etc/yum.repos.d/ >&2
     exit 1
 fi
-if rpm -q gpg-pubkey 2>/dev/null | grep -q '^gpg-pubkey-36f612dc'; then
-    echo "ERROR: Fedora 44 GPG pubkey leaked into rpmdb" >&2
+if [[ ! -s /usr/lib/gelatinous/base-gpg-pubkeys ]]; then
+    echo "ERROR: /usr/lib/gelatinous/base-gpg-pubkeys snapshot missing" >&2
     exit 1
 fi
+keys_actual="$(mktemp)"
+rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | sort -u > "${keys_actual}" || true
+if ! diff -u /usr/lib/gelatinous/base-gpg-pubkeys "${keys_actual}" >&2; then
+    echo "ERROR: rpmdb gpg-pubkey set drifted from base snapshot" >&2
+    rm -f "${keys_actual}"
+    exit 1
+fi
+rm -f "${keys_actual}"
+if rpm -q gpg-pubkey 2>/dev/null | grep -qiE '^gpg-pubkey-(36f612dc|c95b321b)'; then
+    echo "ERROR: build-only Fedora or NVIDIA GPG pubkey leaked into rpmdb" >&2
+    rpm -q gpg-pubkey >&2
+    exit 1
+fi
+rm -f /usr/lib/gelatinous/base-gpg-pubkeys
 
 bootc container lint --fatal-warnings
