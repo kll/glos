@@ -251,6 +251,15 @@ done
 
 # Rebuild and validate SELinux policy and home/greeter labels.
 grep -qx 'HOME=/home' /etc/default/useradd
+# Promote /usr/lib/selinux/targeted/active into the current overlayfs upper layer
+# so libsemanage's atomic rename(active, previous) never hits EXDEV on kernels with
+# overlayfs redirect_dir=off (avoiding libsemanage's buggy non-atomic fallback).
+rm -rf /usr/lib/selinux/targeted/previous /usr/lib/selinux/targeted/.active.upper
+if [[ -d /usr/lib/selinux/targeted/active ]]; then
+    cp -a /usr/lib/selinux/targeted/active /usr/lib/selinux/targeted/.active.upper
+    rm -rf /usr/lib/selinux/targeted/active
+    mv /usr/lib/selinux/targeted/.active.upper /usr/lib/selinux/targeted/active
+fi
 semodule -n -B
 
 homedirs=/etc/selinux/targeted/contexts/files/file_contexts.homedirs
