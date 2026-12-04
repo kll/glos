@@ -1,0 +1,93 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "docker:pinDigests"
+  ],
+  "timezone": "UTC",
+  "dependencyDashboard": true,
+  "prHourlyLimit": 4,
+  "prConcurrentLimit": 4,
+  "platformAutomerge": true,
+  "automergeType": "pr",
+  "enabledManagers": [
+    "dockerfile",
+    "gitlabci",
+    "custom.regex"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track uupd GitHub release version and x86_64 archive SHA-256 atomically in Containerfile.",
+      "managerFilePatterns": [
+        "/^Containerfile$/"
+      ],
+      "matchStrings": [
+        "ARG UUPD_VERSION=(?<currentValue>v[^\\s]+)\\r?\\nARG UUPD_SHA256=(?<currentDigest>[a-f0-9]{64})"
+      ],
+      "depNameTemplate": "ublue-os/uupd",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Ignore placeholder KERNEL_CACHE_IMAGE default in Containerfile; gaming builds remain local-only in Milestone 3A.",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchPackageNames": [
+        "invalid.invalid/**"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Keep Hummingbird base, Homebrew, and Bluefin common images digest-pinned and auto-merged daily once work CI passes; keep BASE_IMAGE synced across Containerfile and Containerfile.kernel.",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchFileNames": [
+        "Containerfile",
+        "Containerfile.kernel"
+      ],
+      "matchPackageNames": [
+        "quay.io/hummingbird-community/os-minimal",
+        "ghcr.io/ublue-os/brew",
+        "ghcr.io/projectbluefin/common"
+      ],
+      "groupName": "work base and helper images",
+      "schedule": [
+        "before 6am"
+      ],
+      "pinDigests": true,
+      "automerge": true
+    },
+    {
+      "description": "Auto-merge non-major uupd binary and SHA-256 updates once work CI passes; hold major upgrades for manual review.",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchDepNames": [
+        "ublue-os/uupd"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "automerge": true
+    },
+    {
+      "description": "Group GitLab CI helper images weekly for manual review.",
+      "matchManagers": [
+        "gitlabci"
+      ],
+      "groupName": "GitLab CI helper images",
+      "schedule": [
+        "before 6am on monday"
+      ],
+      "pinDigests": true,
+      "automerge": false
+    }
+  ]
+}

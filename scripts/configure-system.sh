@@ -251,6 +251,18 @@ done
 
 # Rebuild and validate SELinux policy and home/greeter labels.
 grep -qx 'HOME=/home' /etc/default/useradd
+# Promote /usr/lib/selinux/targeted into the current overlayfs upper layer as an
+# opaque directory so all child renames (active <-> previous <-> tmp) happen purely
+# inside upper storage without overlayfs lower-layer EXDEV or ghost-dir ENOTEMPTY.
+rm -rf /usr/lib/selinux/.targeted.upper
+if [[ -d /usr/lib/selinux/targeted ]]; then
+    cp -a /usr/lib/selinux/targeted /usr/lib/selinux/.targeted.upper
+    rm -rf /usr/lib/selinux/targeted
+    mv /usr/lib/selinux/.targeted.upper /usr/lib/selinux/targeted
+fi
+rm -rf /usr/lib/selinux/targeted/previous /usr/lib/selinux/targeted/tmp
+rm -rf /usr/lib/selinux/final
+mkdir -m 0700 /usr/lib/selinux/final
 semodule -n -B
 
 homedirs=/etc/selinux/targeted/contexts/files/file_contexts.homedirs
