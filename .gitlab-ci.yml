@@ -39,7 +39,8 @@ secret_detection:
 lint-static:
   stage: lint
   interruptible: true
-  image: quay.io/podman/stable:latest@sha256:598d4d738eaa173888c0af3f19fa188a786c6d4591b463459b151a8a2d4562a0
+  # quay.io/podman/stable:latest expires quickly on Quay when superseded; -immutable tags keep durable @sha256 pins.
+  image: quay.io/podman/stable:v6.2.1-immutable@sha256:1e0371fee6f525d3cc961036a1b5bfe664a2932218aebc461f8264004f7a6896
   script:
     - ./scripts/check-static.sh
 
@@ -49,7 +50,7 @@ build-work:
   timeout: 45m
   needs:
     - lint-static
-  image: quay.io/podman/stable:latest@sha256:598d4d738eaa173888c0af3f19fa188a786c6d4591b463459b151a8a2d4562a0
+  image: quay.io/podman/stable:v6.2.1-immutable@sha256:1e0371fee6f525d3cc961036a1b5bfe664a2932218aebc461f8264004f7a6896
   script:
     - |
       if [ "${CI_COMMIT_BRANCH:-}" = "${CI_DEFAULT_BRANCH}" ] && [ "${CI_PIPELINE_SOURCE}" != "merge_request_event" ]; then
