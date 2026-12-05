@@ -1,6 +1,6 @@
-ARG BASE_IMAGE=quay.io/hummingbird-community/os-minimal:latest@sha256:3e84d368f37007499dde9b48dc4d4adede7baff4ca145ce2e677b44b64a040e4
-ARG BREW_IMAGE=ghcr.io/ublue-os/brew:latest@sha256:5f432f48d8638406765feffbbb2f2f1e20c22a3e9e6d718605f40e67af18545c
-ARG COMMON_IMAGE=ghcr.io/projectbluefin/common:latest@sha256:4c968a7faf23eddf751da6e5e4b4cbe92d4053f908d35506dd1a8d309c43092e
+ARG BASE_IMAGE=quay.io/hummingbird-community/os-minimal:latest@sha256:10a1473715bfd929449d957a8038f41c2f65aa7cb7d78c5548f3d9f9ce78a612
+ARG BREW_IMAGE=ghcr.io/ublue-os/brew:latest@sha256:ccd8c4343f741d40c62e98e50e5fdddb4fe6bd11b63278e26d7dd71f141036aa
+ARG COMMON_IMAGE=ghcr.io/projectbluefin/common:latest@sha256:617285788da4423a694afd6fe008543890ff74ad70ca31a0368db4b18a733042
 # Fail loudly if gaming/gaming-nvidia are built directly without passing KERNEL_CACHE_IMAGE.
 ARG KERNEL_CACHE_IMAGE=invalid.invalid/must-pass-kernel-cache-image:unset
 
