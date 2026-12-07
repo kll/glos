@@ -8,7 +8,7 @@ fi
 if [[ $# -gt 0 ]]; then
     sections=("$@")
 else
-    sections=(cosmic display_manager graphics desktop_plumbing cli_tools firmware)
+    sections=(cosmic display_manager graphics desktop_plumbing cli_tools browser firmware)
 fi
 
 # Switch useradd default from Hummingbird's /var/home to /home BEFORE any
@@ -77,6 +77,15 @@ if [[ ! -f /usr/lib/gelatinous/base-gpg-pubkeys ]]; then
     fi
 fi
 
+mkdir -p /var/opt
+if [[ " ${packages[*]} " == *" google-chrome-stable "* && ! -e /etc/default/google-chrome ]]; then
+    install -d /etc/default
+    cat > /etc/default/google-chrome <<'EOF'
+repo_add_once="false"
+repo_reenable_on_distupgrade="false"
+EOF
+fi
+
 echo "Installing ${#packages[@]} manifest packages (weak deps and docs disabled)..."
 dnf5 -y install --setopt=install_weak_deps=False --setopt=tsflags=nodocs "${packages[@]}"
 
@@ -89,6 +98,18 @@ done
 if [[ ${#missing[@]} -gt 0 ]]; then
     echo "ERROR: requested packages missing after install: ${missing[*]}" >&2
     exit 1
+fi
+
+# Relocating Chrome outside RPM-recorded /opt/google causes expected `rpm -V
+# google-chrome-stable` drift and labels chrome-sandbox as lib_t (0 AVCs in E2E).
+if [[ -d /var/opt/google ]]; then
+    install -d /usr/lib/opt
+    mv /var/opt/google /usr/lib/opt/google
+    ln -sfn /usr/lib/opt/google/chrome/google-chrome /usr/bin/google-chrome-stable
+    rm -f /etc/cron.daily/google-chrome /etc/default/google-chrome
+    rmdir /var/opt
+elif [[ -d /var/opt ]]; then
+    rmdir /var/opt
 fi
 
 present_forbidden=()
@@ -161,7 +182,7 @@ mapfile -t new_keys < <(comm -13 "${keys_before_file}" <(rpm -qa --qf '%{NAME}-%
 if [[ ${#new_keys[@]} -gt 0 ]]; then
     rpm -e "${new_keys[@]}"
 fi
-mapfile -t fedora_keys < <(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep '^gpg-pubkey-36f612dc' || true)
+mapfile -t fedora_keys < <(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep -E '^gpg-pubkey-(36f612dc|eb4c1bfd)' || true)
 if [[ ${#fedora_keys[@]} -gt 0 ]]; then
     rpm -e "${fedora_keys[@]}"
 fi

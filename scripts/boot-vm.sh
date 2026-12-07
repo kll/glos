@@ -83,6 +83,7 @@ qemu_args=(
     -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
     -drive "if=pflash,format=raw,file=${OVMF_VARS}"
     -drive "file=${DISK_ABS},format=raw,if=virtio"
+    -vga none
     -device "virtio-gpu-pci,xres=1280,yres=800"
     -device qemu-xhci
     -device usb-kbd

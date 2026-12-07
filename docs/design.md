@@ -169,10 +169,26 @@ OCI image:
   suite.
 - **Display manager:** `greetd` + `cosmic-greeter` (replaces GDM).
 - **Skip GNOME:** No GNOME Shell, Mutter, GDM, or `xdg-desktop-portal-gnome`.
-- **Flatpak-first for third-party apps:** `flatpak` + `flatpak-spawn` with
-  vendored `/etc/flatpak/remotes.d/flathub.flatpakrepo`
+- **Flatpak-first for third-party apps (with native Google Chrome exception):** `flatpak` +
+  `flatpak-spawn` with vendored `/etc/flatpak/remotes.d/flathub.flatpakrepo`
   (`DeployCollectionID=org.flathub.Stable`) for end-user apps, keeping Fedora
-  Flatpak remotes disabled.
+  Flatpak remotes disabled. **`google-chrome-stable`** (from Google's GPG-signed
+  RPM repo, updated via daily scheduled GitLab CI image rebuilds and applied on
+  installed hosts by `uupd`) is installed natively on the host as an explicit
+  exception so both live boot and the installed desktop have a working browser on
+  the dock with direct `.local` mDNS resolution (Flatpak browser sandboxes block
+  sandboxes block direct NSS/mDNS `.local` access unless exposed via an extra
+  host socket/resolver). Its payload is relocated from `/var/opt/google` to
+  `/usr/lib/opt/google` during image build and exposed at `/opt/google` via
+  `/usr/lib/tmpfiles.d/gelatinous-google-chrome.conf`
+  (`L+ /var/opt/google - - - - /usr/lib/opt/google` — targeting `/var/opt`
+  directly so `systemd-tmpfiles` orders it after `/var/opt` creation),
+  `/usr/share/cosmic/com.system76.CosmicAppList/v1/favorites` pins
+  `"google-chrome"` in place of the unshipped `"org.mozilla.firefox"` slot, and
+  `/usr/lib/systemd/resolved.conf.d/10-gelatinous-mdns.conf` (`MulticastDNS=yes`)
+  plus `/usr/lib/NetworkManager/conf.d/10-gelatinous-mdns.conf`
+  (`connection.mdns=2`) enable host `.local` resolution alongside
+  `firewalld`'s default `mdns` rule.
 - **Common plumbing:** `glibc-all-langpacks`, explicit hardware firmware
   (`linux-firmware` plus its 13 split Recommends, Intel Wi-Fi/SOF/VSC/ALSA,
   libertas, and `microcode_ctl` since `install_weak_deps=False` omits weak
@@ -259,7 +275,7 @@ flowchart LR
      under `registry.gitlab.com/gelatinous/os/packages` to Milestone 3 unless
      triggered sooner by CI/signing reproducibility needs or Fedora/Hummingbird
      ABI drift.
-4. **Milestone 3A — `work`-only GitLab CI, contract tests, Cosign OIDC, and Renovate [Current]:**
+4. **Milestone 3A — `work`-only GitLab CI, contract tests, Cosign OIDC, and Renovate [Complete]:**
    - `.gitlab-ci.yml` runs GitLab SAST & Secret Detection, `scripts/check-static.sh`
      (`bash -n`, `check-pins.sh`, JSON/TOML/digest-pin validation, Renovate regex
      smoke check), builds `work` via `podman` (`scripts/ci-build-work.sh` +
@@ -283,13 +299,54 @@ flowchart LR
      `BREW_IMAGE`, and `COMMON_IMAGE` daily, track `UUPD_VERSION`/`UUPD_SHA256`
      via `github-release-attachments`, and auto-merge green MRs (`automerge: true`,
      `platformAutomerge: true`).
-5. **Milestone 3B — Install media & physical hardware validation [Planned]:**
-   - Image-based install media modeled on `projectbluefin/utah`'s ADR-0001
-     (`iso/raw/` + `gnome-setup` + `systemd-sysinstall` with `greetd` autologin,
-     `cosmic-initial-setup`, and TPM2-bound LUKS2 encryption).
-   - Physical AMD/Intel/NVIDIA Turing+ hardware testing, re-enabling
-     `gaming`/`gaming-nvidia` CI once the `dcf8811f63af` prebuilt OGC RPM
-     criteria are met, and evaluating an OCI `packages` factory if triggered.
+5. **Milestone 3B — ADR-0001 install media, Ventoy UEFI hybrid ISO, TPM2 LUKS2, OEM `cosmic-initial-setup`, branding, & hardware validation [In Progress]:**
+   - Base OS adds `cryptsetup`, `tpm2-tools`, `plymouth` (+ `plymouth-system-theme`,
+     `plymouth-theme-spinner`), `tpm2-tss` dracut support, `fastfetch` + imported
+     `kll/glos` branding (`etc/fastfetch/config.jsonc`,
+     `usr/share/glos/fastfetch-logo.txt`, `glos-logo` hicolor icons +
+     `LOGO="glos-logo"`, `system-logo-white.png`, `/usr/share/pixmaps/faces/pop-robot.png`
+     default avatar, Plymouth `watermark.png`), native `google-chrome-stable`
+     (`/usr/lib/opt/google` + `/opt/google` `tmpfiles.d` symlink + COSMIC dock
+     favorites pin), host mDNS (`resolved` + NetworkManager drop-ins), dynamic
+     `greetd` routing (`gelatinous-greetd-config` writing runtime config under
+     `/run/greetd/cosmic-greeter-runtime.toml` with `xdm_var_run_t`) for
+     live-media `liveuser` autologin and installed first-boot OEM
+     `cosmic-initial-setup` (`UID 984`), `gelatinous-oem-handoff.{path,service}`
+     (bridging upstream `pop-os/cosmic-greeter` PR #267 `InitialSetupEnd` to
+     transfer OEM `.config/cosmic` / `.local/state/cosmic`, create
+     `~/.config/cosmic-initial-setup-done`, populate `/etc/{subuid,subgid}`,
+     and relabel SELinux, while seeding OEM-only `autotile = true` via `tmpfiles.d`
+     to work around `pop-os/cosmic-initial-setup#132` and stripping it during
+     handoff so the created user keeps floating windows; retrying non-zero on
+     timeout so handoff never silently marks active), `gelatinous-luks-guard.service`
+     (first-boot guard via `libcryptsetup` that fails closed if an interrupted
+     setup left an empty-passphrase LUKS2 keyslot), and
+     `gelatinous-tpm2-reenroll.service` (upgrading temporary PCR 0 LUKS2 tokens to
+     bare-metal PCR 7 on first reboot after a Ventoy live install when UEFI
+     Secure Boot is active, ordered after `tpm2.target` with actionable MOTD/console
+     notices on failure).
+   - `iso/raw/` builds both an ADR-0001 `bootc` composefs raw disk image and a
+     **Ventoy-compatible UEFI hybrid ISO9660** (`iso/raw/build-iso.sh`: `xorriso`
+     + `mksquashfs` zstd `LiveOS/squashfs.img` packing `os-disk.raw`, signed
+     `shimx64.efi` → `gcdx64.efi` via `AS cdboot` extracted without entering the
+     OS rpmdb, `gelatinous-live-iso.service` initrd loop attachment with `isofs`
+     and Ventoy `dm-linear` detection plus removal of Ventoy's `pre-pivot` hooks
+     before `/sysroot/etc` overlayfs copy-up can drop SELinux `etc_t` labels,
+     `hanthor/systemd` `systemd-sysinstall`/`systemd-repart`/`systemd-cryptenroll`,
+     and clean unpatched `hanthor/gnome-setup` pages
+     `language;keyboard;prerelease-warning;eula;try-or-install;installer;disk-passphrase;recovery-key;installer-done`
+     with `patchelf --add-needed libxml2.so.16`). Auto-unlock TPM2 PCR 7
+     enrollment is gated on active UEFI Secure Boot (systems with Secure Boot
+     disabled prompt for a disk passphrase + recovery key), and freshly
+     installed systems carry the installer layer until their first `bootc upgrade`
+     / `uupd` switches to `TARGET_IMGREF` (`work:latest` by default; unpublished
+     `gaming` / `gaming-nvidia` builds require `TARGET_IMGREF=...` or
+     `ALLOW_UNPUBLISHED_TARGET=1`). Installed disks land in pristine 0-user OEM state so first boot runs COSMIC's full OEM experience
+     (account creation, timezone, appearance, panel/dock layout, workflow,
+     shortcuts, launcher) before `greetd` transitions automatically to
+     `cosmic-greeter`.
+   - Bare-metal checklist documented in `docs/hardware-validation.md`. Physical
+     AMD/Intel/NVIDIA Turing+ hardware testing remains ongoing on bare metal.
 
 ## Milestone 1 findings & remaining open questions
 
@@ -543,18 +600,131 @@ Explicit triggers to introduce a nested OCI package factory
   `ldconfig`, and COSMIC Wayland login succeeds (`80.0%` pixel diff). Physical
   AMD, Intel, and NVIDIA hardware validation remains open for Milestone 3.
 
-Still open for Milestone 3B (and gaming CI re-enable):
+### Milestone 3B upstream checks, architecture decisions, & verification (2026-12-04)
+
+- **OGC prebuilt RPMs & gaming CI re-check:** Verified `OpenGamingCollective/linux`
+  tag `v7.3.6-ogc4` (`619793996114`, `fs/btrfs/extent_io.c:507`) still calls
+  `fsverity_verify_folio()` without the partial-folio fix (`dcf8811f63af`), and
+  `OpenGamingCollective/kernel-packages`'s `fedora/kernel.spec` applies no btrfs
+  fs-verity patch. Therefore `gaming` and `gaming-nvidia` remain local-only in
+  `.gitlab-ci.yml`.
+- **OCI `packages` factory evaluation:** None of the three triggers above have
+  fired (Hummingbird `.hum*` base packages remain intact across all installs,
+  zero custom COSMIC RPM patches are required, and Fedora 44 SONAMEs align cleanly),
+  so Gelatinous OS continues using build-only bind-mounted Fedora 44 repos.
+- **ADR-0001 raw medium vs. Ventoy-compatible UEFI hybrid ISO:** Gelatinous OS
+  first builds an ADR-0001 `bootc` composefs raw disk image (`iso/raw/build-raw-image.sh`)
+  and wraps it into a standard Ventoy-compatible UEFI hybrid ISO9660
+  (`iso/raw/build-iso.sh`: `xorriso -iso-level 3`, `-volid GELATINOUS_WORK`,
+  appended GPT EFI System Partition + El Torito UEFI `BOOTX64.EFI` `shimx64.efi` →
+  signed `gcdx64.efi` from `grub2-efi-x64-cdboot`, `boot/grub/grub.cfg` +
+  `EFI/BOOT/grub.cfg`, and `LiveOS/squashfs.img` packing `LiveOS/os-disk.raw`).
+  Unlike an unsigned `systemd-boot` ISO, `shimx64.efi` → `gcdx64.efi` →
+  Fedora-signed `vmlinuz` boots under full UEFI Secure Boot (`SecureBoot=1`)
+  from CD-ROM, raw `dd` USB, and Ventoy (`dm-linear`). Because Hummingbird's
+  `/etc/os-release` uses `ID="hummingbird"` rather than `ID=fedora`, Ventoy's
+  initrd `ventoy-uauto-hook.sh` skips disabling SELinux while still installing
+  `pre-pivot/*ventoy*` hooks that write directly into `/sysroot/etc/...` before
+  `switch_root` / SELinux policy load, copying `/etc` onto `tmpfs` without
+  `etc_t` labels (`passwd --delete liveuser` in `gelatinous-live-setup` then
+  fails under `Enforcing`). `gelatinous-live-iso` therefore removes any
+  Ventoy `pre-pivot` hooks whenever Ventoy is detected, and
+  `gelatinous-live-setup` removes `com.system76.CosmicInitialSetup.desktop`
+  before creating `liveuser`. On Ventoy Secure Boot where Ventoy's MOK alters
+  live PCR 7, `gelatinous-live-definitions` detects `/run/gelatinous-live/ventoy`,
+  enrolls a temporary PCR 0 TPM2 slot, and `gelatinous-sysinstall-post` stages
+  `/etc/gelatinous/tpm2-reenroll-pcr7` so `gelatinous-tpm2-reenroll.service`
+  atomically upgrades the LUKS2 TPM2 token to bare-metal PCR 7 on first
+  installed boot.
+- **Verified Milestone 3B results (2026-12-06):**
+  - **Base `work` (`4.42 GB` image):** `scripts/test-image-contract.sh work`
+    passed 6/6 checks (`80` manifest entries including `google-chrome-stable
+    158.0.8127.107-1`, `fastfetch`, `NetworkManager-wifi`,
+    `NetworkManager-bluetooth`, `NetworkManager-wwan`,
+    `NetworkManager-config-connectivity-fedora`, `wpa_supplicant`,
+    `wireless-regdb`, `iw`, and `ModemManager`; `342` `.hum*` packages preserved;
+    `gelatinous-oem-handoff.path` and `gelatinous-tpm2-reenroll.service` enabled;
+    `/usr/lib/opt/google` Chrome tree + `tmpfiles.d` symlink + `"google-chrome"`
+    dock pin + `resolved`/`NetworkManager` mDNS configs; `/usr/lib/os-release`
+    branded to `Gelatinous OS` / `Gelatinous OS (COSMIC Work)` /
+    `LOGO="glos-logo"` while keeping Hummingbird `ID`/`VERSION_ID`/`CPE_NAME`;
+    `fastfetch`, `glos-logo`, `/usr/share/pixmaps/faces/pop-robot.png`,
+    `system-logo-white.png`, and initramfs Plymouth `watermark.png`; and
+    `bootc container lint --fatal-warnings`: `14 passed, 1 skipped`). Static
+    checks (`./scripts/check-static.sh`) passed (`32` scripts `bash -n`,
+    `8/8` `iso/raw/test_medium.py` unit tests, JSON/TOML/INI/pins/Renovate).
+  - **Installer container images (`localhost/gelatinous-work-installer:{dev,vm-test}`, `4.78 GB`):**
+    Passed `bootc container lint --fatal-warnings`, bundling unpatched
+    `hanthor/gnome-setup` (`dac255e9`, `patchelf --add-needed libxml2.so.16`
+    verified `601` XKB layouts), `hanthor/systemd` (`04591afb`), signed `gcdx64.efi`
+    + `unicode.pf2` extracted from `grub2-efi-x64-cdboot` into `/usr/share/gelatinous/iso/`
+    (without adding `grub2-efi-x64-cdboot` to the OS rpmdb), and dracut initramfs
+    with `gelatinous-live-iso.service`, `iso9660`, `squashfs`, `loop`, `btrfs`,
+    `tpm2-tss`, and `plymouth`.
+  - **Production Ventoy-compatible `.iso` (`output/iso/gelatinous-work-installer.iso`, `VM_DEBUG=0`):**
+    `4,278,794,240` bytes (`4.0 GiB`, SHA-256
+    `145a18481fde8aeedd0c405e2c9438595d498c27482447b290349ab157746bd0`,
+    volume label `GELATINOUS_WORK`), wrapping a `3,808.84 MiB` zstd `LiveOS/squashfs.img`
+    over shrunk `os-disk.raw` (`6,521,094,144` bytes apparent / `5,228,494,848`
+    bytes allocated, `bootc install to-filesystem` in `23s`, `36,754/36,754`
+    composefs `fs-verity` objects). Verified extracted `/EFI/BOOT/grub.cfg`
+    carries `set timeout=5`, `GELATINOUS_WORK`, and zero debug/serial kargs.
+  - **Real Ventoy `1.1.19` QEMU verification (2026-12-06):**
+    - Booted `gelatinous-work-installer-debug.iso` via real Ventoy `1.1.19` on an
+      exFAT USB disk image with `swtpm` TPM 2.0 and a blank 24 GiB `/dev/vda`:
+      verified `getenforce=Enforcing`, `/etc` labeled `system_u:object_r:etc_t:s0`
+      (no `tmpfs_t` copy-up), `0` failed systemd units (`gelatinous-live-setup`,
+      `ldconfig`, `systemd-hwdb-update` all succeeded), `0` AVC denials,
+      `/run/gelatinous-live/ventoy` marker and `TPM2PCRs=0` in `04-copy.conf`,
+      `gnome-setup` running without `cosmic-initial-setup`, and
+      `io.systemd.SysInstall.ListCandidateDevices` offering `/dev/vda`
+      (`fit: enough_free_space`) while guarding Ventoy USB `/dev/sda`
+      (`conflicting_disk_label_present`); screenshot visually verified.
+    - Booted production `gelatinous-work-installer.iso` via real Ventoy `1.1.19`
+      with an already-installed encrypted `target.raw` attached via `snapshot=on`
+      and visually confirmed COSMIC boots directly into **gnome-setup** ("Welcome")
+      rather than `cosmic-initial-setup` OOBE or the internal disk.
+  - **CD-ROM live E2E regression (`e2e-work-encrypted`, `--live-only`, `SECURE_BOOT=1`):**
+    Re-verified after the Ventoy `pre-pivot` fix: `gelatinous-work-installer-debug.iso`
+    passed Stage 1 live COSMIC + `gnome-setup` + Chrome + mDNS + Wi-Fi with `0` AVCs.
+  - **CD-ROM 3-stage OEM E2E (`e2e-work-iso-encrypted`, `SECURE_BOOT=1`, `swtpm`, initial `.iso` build):**
+    Passed Stage 1 (UEFI Secure Boot CD-ROM → `shimx64.efi` → `gcdx64.efi` →
+    `gelatinous-live-iso.service` mounting `/dev/sr0` + `/dev/loop0` squashfs +
+    `/dev/loop1` `os-disk.raw` → `liveuser` COSMIC + headless Chrome + mDNS
+    `Global: yes` / `+mDNS` + Wi-Fi plugin/`wpa_supplicant`/`regulatory.db` +
+    unpatched `gnome-setup` installing to `/dev/vda`, TPM2 + recovery key, `0` AVCs),
+    Stage 2 (unattended TPM2 PCR 7 unlock, `SecureBoot=1`, `lockdown=[integrity]`,
+    `Gelatinous OS (COSMIC Work)` BLS/`os-release`, `36,755/36,755` composefs
+    `fs-verity`, pristine 0-user OEM boot launching tiled `cosmic-initial-setup`
+    `02a..02j` with Gelatinous avatar → `gelatinous-oem-handoff.service`
+    transferring OEM configs + stripping `autotile` → automatic `greetd` →
+    `cosmic-greeter` transition showing `cosmic` at `10:39 AM` `America/Chicago` →
+    COSMIC desktop login with Chrome dock pin, `100.0%` pixel diff, zero
+    duplicate initial setup, Brew `7.0.17`, `ujust`, `uupd`, `fastfetch`,
+    headless Chrome, Flathub, rootless Podman, `0` AVCs; all screenshots
+    visually verified), and Stage 3 (TPM-less Plymouth graphical LUKS dialog
+    with slime `watermark.png` → recovery key unlock → `cosmic-greeter`, `0` AVCs).
+  - **Direct-`dd` USB hybrid boot (`e2e-work-iso-usb`, `--iso-usb --live-only`):**
+    Passed UEFI Secure Boot raw-block boot of `gelatinous-work-installer-debug.iso`
+    through `gelatinous-live-iso.service` → live COSMIC + `gnome-setup` + Chrome
+    + mDNS + Wi-Fi with `0` AVCs (screenshot visually verified).
+  - **Raw disk OEM E2E (`e2e-work-encrypted`):**
+    Also passed full 3-stage OEM E2E (`36,749/36,749` composefs `fs-verity`,
+    `0` AVCs across all stages, all 20 screenshots visually verified).
+  - **Ventoy PCR 7 re-enrollment test (`gelatinous-tpm2-reenroll.service`):**
+    Snapshot VM test on encrypted `target.raw` converted TPM2 token `[7] → [0]`
+    to simulate a Ventoy install, planted `/etc/gelatinous/tpm2-reenroll-pcr7`,
+    and confirmed `gelatinous-tpm2-reenroll.service` atomically upgraded the
+    LUKS2 TPM2 token from `[[0]]` back to `[[7]]` (wiping slot `3`), removed
+    the marker, and left `0` AVCs.
+
+Still pending after Milestone 3B implementation:
 
 - Re-enabling `gaming` / `gaming-nvidia` in `.gitlab-ci.yml` once upstream
   prebuilt OGC Fedora RPMs (`ghcr.io/opengamingcollective/kernel-packages-fedora`)
-  ship the `dcf8811f63af` btrfs `fs-verity` partial-folio fix (Linux `7.4+` /
-  `7.4.1-ogc*` or a `7.3.x` backport), plus evaluating an optional nested
-  `registry.gitlab.com/gelatinous/os/packages` RPM factory if triggered.
-- Hardware validation on physical NVIDIA Turing+ / AMD / Intel hardware
-  (full OGC module/firmware loading, GPU rendering, `nvidia-device-nodes` /
-  PRIME / CDI container pass-through, native/Proton Steam launch, suspend/resume).
-- End-to-end validation of ADR-0001 `gnome-setup` + `systemd-sysinstall` +
-  `cosmic-initial-setup` + TPM2-bound LUKS2 on COSMIC live install media.
+  ship `dcf8811f63af`.
+- Bare-metal hardware validation on physical NVIDIA Turing+ / AMD / Intel hardware
+  following [docs/hardware-validation.md](hardware-validation.md).
 
 ## Upstream references
 

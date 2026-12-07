@@ -1,0 +1,120 @@
+#!/usr/bin/bash
+# Upgrade temporary Ventoy PCR-0 TPM2 LUKS2 unlock to bare-metal PCR 7 on first
+# installed boot (Ventoy's MOK alters PCR 7 during live boot).
+set -euo pipefail
+
+has_karg() {
+    local target="$1" arg
+    local -a cmdline=()
+    read -r -a cmdline </proc/cmdline
+    for arg in "${cmdline[@]}"; do
+        [[ "${arg}" == "${target}" ]] && return 0
+    done
+    return 1
+}
+
+if has_karg gelatinous.live || [[ ! -f /etc/gelatinous/tpm2-reenroll-pcr7 ]]; then
+    exit 0
+fi
+
+src="$(findmnt -nvo SOURCE /sysroot 2>/dev/null || true)"
+src="${src%%\[*}"
+if [[ "${src}" != /dev/mapper/luks-* ]]; then
+    exit 0
+fi
+
+mapper_name="${src#/dev/mapper/}"
+luks_dev="$(cryptsetup status "${mapper_name}" | awk '/^[[:space:]]*device:/ {print $2; exit}')"
+[[ -n "${luks_dev}" && -b "${luks_dev}" ]] || {
+    echo "gelatinous-tpm2-reenroll: cannot resolve LUKS device for ${mapper_name}" >&2
+    exit 1
+}
+
+if [[ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null || true)" != "2" ]]; then
+    echo "gelatinous-tpm2-reenroll: no TPM 2.0 device present; skipping" >&2
+    exit 0
+fi
+
+motd_file="/run/motd.d/90-gelatinous-tpm2-reenroll.conf"
+write_motd() {
+    mkdir -p /run/motd.d
+    cat > "${motd_file}"
+}
+
+secure_boot="$(python3 - <<'PY'
+import glob
+import pathlib
+
+paths = sorted(glob.glob("/sys/firmware/efi/efivars/SecureBoot-*"))
+if not paths:
+    print("0")
+else:
+    try:
+        data = pathlib.Path(paths[0]).read_bytes()
+        print("1" if (len(data) >= 5 and data[4] == 1) else "0")
+    except OSError:
+        print("0")
+PY
+)"
+if [[ "${secure_boot}" != "1" ]]; then
+    msg="ERROR: gelatinous-tpm2-reenroll: UEFI Secure Boot is disabled; refusing to seal ${luks_dev} to PCR 7 alone (which provides no boot-integrity protection when Secure Boot is off).
+Re-enable UEFI Secure Boot and run:
+  sudo systemctl start gelatinous-tpm2-reenroll.service
+Or remove the temporary Ventoy PCR 0 TPM2 slot and enter a passphrase/recovery key at boot:
+  sudo systemd-cryptenroll --wipe-slot=tpm2 ${luks_dev} && sudo rm -f /etc/gelatinous/tpm2-reenroll-pcr7"
+    printf '%s\n' "${msg}" >&2
+    printf '%s\n' "${msg}" | write_motd
+    exit 1
+fi
+
+has_pcr7="$(python3 - "$(cryptsetup luksDump --dump-json-metadata "${luks_dev}")" <<'PY'
+import json, sys
+meta = json.loads(sys.argv[1])
+tokens = (meta.get("tokens") or {}).values()
+has7 = any(t.get("type") == "systemd-tpm2" and t.get("tpm2-pcrs") == [7] for t in tokens)
+print("1" if has7 else "0")
+PY
+)"
+
+if [[ "${has_pcr7}" != "1" ]]; then
+    if ! systemd-cryptenroll --unlock-tpm2-device=auto --tpm2-device=auto --tpm2-pcrs=7 "${luks_dev}"; then
+        msg="ERROR: gelatinous-tpm2-reenroll: failed to enroll bare-metal PCR 7 TPM2 unlock on ${luks_dev} (temporary Ventoy PCR 0 token remains active).
+If first boot fell back to your recovery key, enroll PCR 7 manually (enter your recovery key when prompted):
+  sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 ${luks_dev}
+Then inspect slots with 'sudo cryptsetup luksDump ${luks_dev}', wipe the old PCR 0 slot:
+  sudo systemd-cryptenroll --wipe-slot=<old-slot> ${luks_dev}
+  sudo rm -f /etc/gelatinous/tpm2-reenroll-pcr7"
+        printf '%s\n' "${msg}" >&2
+        printf '%s\n' "${msg}" | write_motd
+        exit 1
+    fi
+fi
+
+wipe_csv="$(python3 - "$(cryptsetup luksDump --dump-json-metadata "${luks_dev}")" <<'PY'
+import json, sys
+meta = json.loads(sys.argv[1])
+tokens = list((meta.get("tokens") or {}).values())
+pcr7_slots = set()
+old_slots = set()
+for tok in tokens:
+    if tok.get("type") != "systemd-tpm2":
+        continue
+    slots = {str(s) for s in (tok.get("keyslots") or [])}
+    if tok.get("tpm2-pcrs") == [7]:
+        pcr7_slots.update(slots)
+    else:
+        old_slots.update(slots)
+if not pcr7_slots:
+    sys.exit("ERROR: systemd-tpm2 PCR 7 token not found after enrollment")
+wipe = sorted(old_slots - pcr7_slots, key=lambda s: (int(s) if s.isdigit() else 999, s))
+print(",".join(wipe))
+PY
+)"
+
+if [[ -n "${wipe_csv}" ]]; then
+    systemd-cryptenroll --wipe-slot="${wipe_csv}" "${luks_dev}"
+fi
+
+rm -f /etc/gelatinous/tpm2-reenroll-pcr7 "${motd_file}"
+rmdir --ignore-fail-on-non-empty /etc/gelatinous 2>/dev/null || true
+echo "gelatinous-tpm2-reenroll: upgraded ${luks_dev} TPM2 token to PCR 7 (wiped=${wipe_csv:-none})"

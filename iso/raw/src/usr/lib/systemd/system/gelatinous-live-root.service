@@ -1,0 +1,21 @@
+# gelatinous.live: boot the installed disk image as live media. In the initrd, place an
+# overlayfs with a tmpfs upper layer over the physical root before the backend root setup
+# (ostree-prepare-root or bootc-root-setup) so all live writes stay in RAM and the
+# medium stays byte-for-byte intact for the block-copy installer.
+[Unit]
+Description=Gelatinous live: tmpfs overlay over the medium root
+DefaultDependencies=no
+ConditionKernelCommandLine=gelatinous.live
+ConditionPathExists=/etc/initrd-release
+Requires=sysroot.mount
+After=sysroot.mount
+Before=ostree-prepare-root.service bootc-root-setup.service initrd-root-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Bind /sysroot/composefs aside across systemd-volatile-root so erofs mounts the
+# deployment image from the physical btrfs backing store rather than overlayfs.
+ExecStartPre=/bin/sh -c 'if [ -d /sysroot/composefs ]; then mkdir -p /run/gelatinous-live/composefs && mount --bind /sysroot/composefs /run/gelatinous-live/composefs; fi'
+ExecStart=/usr/lib/systemd/systemd-volatile-root overlay /sysroot
+ExecStartPost=/bin/sh -c 'if [ -d /run/gelatinous-live/composefs ]; then mount --bind /run/gelatinous-live/composefs /sysroot/composefs && umount /run/gelatinous-live/composefs; fi'

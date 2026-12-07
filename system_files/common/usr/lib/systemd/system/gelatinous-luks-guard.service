@@ -1,0 +1,16 @@
+[Unit]
+Description=Verify encrypted root has no empty-passphrase LUKS2 keyslot
+ConditionKernelCommandLine=!gelatinous.live
+After=local-fs.target
+Before=display-manager.service cosmic-greeter.service gelatinous-oem-handoff.service
+OnFailure=emergency.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardOutput=journal+console
+StandardError=journal+console
+ExecStart=/usr/libexec/gelatinous-luks-guard
+
+[Install]
+WantedBy=multi-user.target

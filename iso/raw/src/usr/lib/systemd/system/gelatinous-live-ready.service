@@ -1,0 +1,12 @@
+[Unit]
+Description=Gelatinous OS live environment ready marker
+ConditionKernelCommandLine=gelatinous.live
+After=display-manager.service
+Requires=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo GELATINOUS_LIVE_READY; if [ -w /dev/ttyS0 ]; then timeout 1 sh -c "echo GELATINOUS_LIVE_READY > /dev/ttyS0" 2>/dev/null || true; fi'
+
+[Install]
+WantedBy=multi-user.target

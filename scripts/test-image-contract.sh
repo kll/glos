@@ -72,7 +72,7 @@ mapfile -t required_pkgs < <(python3 - <<'PY'
 import sys, tomllib
 with open("/tmp/cosmic.toml", "rb") as f:
     data = tomllib.load(f)
-for section in ("cosmic", "display_manager", "graphics", "desktop_plumbing", "cli_tools", "firmware"):
+for section in ("cosmic", "display_manager", "graphics", "desktop_plumbing", "cli_tools", "browser", "firmware"):
     pkgs = data.get(section, {}).get("packages") or []
     if not pkgs:
         sys.exit(f"ERROR: missing or empty [{section}].packages in /tmp/cosmic.toml")
@@ -147,16 +147,30 @@ for core in ("systemd", "glibc", "podman", "bootc"):
         if not hum_re.search(rel):
             sys.exit(f"ERROR: core package {pkg} has non-Hummingbird release '{rel}'")
 
-print(f"Contract check 2/6 OK: {hum_count} .hum* packages preserved (systemd/glibc/podman/bootc verified).")
+    nm_wifi_rels = subprocess.check_output(
+        ["rpm", "-q", "--qf", "%{RELEASE}\n", "NetworkManager-wifi"], text=True
+    ).splitlines()
+    nm_rels = subprocess.check_output(
+        ["rpm", "-q", "--qf", "%{RELEASE}\n", "NetworkManager"], text=True
+    ).splitlines()
+    if not nm_wifi_rels or any(not hum_re.search(r) for r in nm_wifi_rels) or nm_wifi_rels != nm_rels:
+        sys.exit(f"ERROR: NetworkManager-wifi release mismatch ({nm_wifi_rels} vs NetworkManager {nm_rels})")
+
+print(f"Contract check 2/6 OK: {hum_count} .hum* packages preserved (systemd/glibc/podman/bootc/NetworkManager-wifi verified).")
 PY
 
 # 3. Desktop, systemd, and tooling invariants.
 required_enabled=(
     cosmic-greeter.service
     cosmic-greeter-daemon.service
+    gelatinous-oem-handoff.path
+    gelatinous-luks-guard.service
+    gelatinous-tpm2-reenroll.service
     accounts-daemon.service
     power-profiles-daemon.service
     upower.service
+    bluetooth.service
+    ModemManager.service
     systemd-resolved.service
     NetworkManager.service
     firewalld.service
@@ -249,7 +263,91 @@ with open("/usr/lib/bootc/kargs.d/00-base.toml", "rb") as f:
 if "console=tty1" not in kargs:
     sys.exit(f"ERROR: 00-base.toml missing console=tty1 (got {kargs!r})")
 PY
-echo "Contract check 3/6 OK: systemd presets, brew UID guards, Flathub, uupd, ujust, and base kargs verified."
+
+test -x /usr/libexec/gelatinous-greetd-config
+test -x /usr/libexec/gelatinous-luks-guard
+test -x /usr/libexec/gelatinous-oem-handoff
+test -x /usr/libexec/gelatinous-tpm2-reenroll
+test -x /usr/bin/start-cosmic
+test -f /etc/xdg/autostart/com.system76.CosmicInitialSetup.desktop
+test -f /usr/lib/systemd/system/cosmic-greeter.service.d/10-gelatinous-session-config.conf
+rpm -V cosmic-greeter
+test ! -e /etc/greetd/cosmic-greeter-runtime.toml
+
+cis_entry="$(getent passwd cosmic-initial-setup)"
+IFS=: read -r cis_name _ cis_uid _ _ cis_home cis_shell <<<"${cis_entry}"
+if [[ "${cis_name}" != "cosmic-initial-setup" || "${cis_uid}" -ge 1000 || "${cis_home}" != "/run/cosmic-initial-setup" || "${cis_shell}" != "/usr/bin/bash" ]]; then
+    echo "ERROR: unexpected cosmic-initial-setup passwd entry '${cis_entry}'" >&2
+    exit 1
+fi
+id -nG cosmic-initial-setup | grep -qw video
+cryptsetup --version >/dev/null
+command -v tpm2 >/dev/null
+plymouth --help >/dev/null
+fastfetch --version >/dev/null
+/usr/bin/google-chrome-stable --version >/dev/null
+test -x /usr/lib/opt/google/chrome/chrome
+test -f /usr/lib/tmpfiles.d/gelatinous-google-chrome.conf
+grep -qF '"google-chrome"' /usr/share/cosmic/com.system76.CosmicAppList/v1/favorites
+if grep -qF '"org.mozilla.firefox"' /usr/share/cosmic/com.system76.CosmicAppList/v1/favorites; then
+    echo "ERROR: CosmicAppList favorites still references missing org.mozilla.firefox" >&2
+    exit 1
+fi
+grep -qx 'MulticastDNS=yes' /usr/lib/systemd/resolved.conf.d/10-gelatinous-mdns.conf
+grep -qx 'connection.mdns=2' /usr/lib/NetworkManager/conf.d/10-gelatinous-mdns.conf
+test ! -e /etc/cron.daily/google-chrome
+test -f /etc/fastfetch/config.jsonc
+test -f /usr/share/glos/fastfetch-logo.txt
+for sz in 48x48 96x96 256x256; do
+    test -f "/usr/share/icons/hicolor/${sz}/apps/glos-logo.png"
+done
+test -f /usr/share/pixmaps/system-logo-white.png
+test -f /usr/share/pixmaps/faces/pop-robot.png
+test -f /usr/share/plymouth/themes/spinner/watermark.png
+grep -q '/run/cosmic-initial-setup/.config/cosmic/com.system76.CosmicComp/v1/autotile' /usr/lib/tmpfiles.d/gelatinous-cosmic-initial-setup.conf
+command -v wpa_supplicant >/dev/null
+command -v iw >/dev/null
+test -f /usr/share/dbus-1/system-services/fi.w1.wpa_supplicant1.service
+test -f /usr/lib/firmware/regulatory.db
+compgen -G '/usr/lib64/NetworkManager/*/libnm-device-plugin-wifi.so' >/dev/null
+compgen -G '/usr/lib64/NetworkManager/*/libnm-device-plugin-bluetooth.so' >/dev/null
+compgen -G '/usr/lib64/NetworkManager/*/libnm-device-plugin-wwan.so' >/dev/null
+
+test -L /etc/os-release
+test "$(readlink /etc/os-release)" = "../usr/lib/os-release"
+python3 - "${FLAVOR}" <<'PY'
+import pathlib, sys
+flavor = sys.argv[1]
+parsed = {}
+for line in pathlib.Path("/usr/lib/os-release").read_text(encoding="utf-8").splitlines():
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    k, v = line.split("=", 1)
+    parsed[k] = v.strip().strip('"')
+variant = {
+    "work": "COSMIC Work",
+    "gaming": "COSMIC Gaming",
+    "gaming-nvidia": "COSMIC Gaming NVIDIA",
+}[flavor]
+want = {
+    "NAME": "Gelatinous OS",
+    "PRETTY_NAME": f"Gelatinous OS ({variant})",
+    "VARIANT_ID": flavor,
+    "IMAGE_ID": f"gelatinous-{flavor}",
+    "HOME_URL": "https://gitlab.com/gelatinous/os",
+    "DEFAULT_HOSTNAME": "gelatinous",
+    "LOGO": "glos-logo",
+    "ID": "hummingbird",
+    "ID_LIKE": "fedora rhel",
+    "CPE_NAME": "cpe:/a:redhat:hummingbird:1",
+}
+for k, v in want.items():
+    if parsed.get(k) != v:
+        sys.exit(f"ERROR: /usr/lib/os-release {k}={parsed.get(k)!r} (expected {v!r})")
+if not parsed.get("VERSION_ID", "").isdigit():
+    sys.exit(f"ERROR: /usr/lib/os-release VERSION_ID must be numeric, got {parsed.get('VERSION_ID')!r}")
+PY
+echo "Contract check 3/6 OK: systemd presets, initial-setup/Wi-Fi/LUKS/TPM2 plumbing, os-release branding, brew UID guards, Flathub, uupd, ujust, and base kargs verified."
 
 # 4. SELinux policy labels and /usr/{bin,lib,lib64} modes.
 grep -qx 'HOME=/home' /etc/default/useradd
@@ -308,7 +406,7 @@ test -f "${kconfig}"
 test -f "${initramfs}"
 
 modules="$(lsinitrd -m "${initramfs}")"
-for mod in btrfs ostree bootc virtiofs; do
+for mod in btrfs ostree bootc virtiofs crypt systemd-cryptsetup tpm2-tss plymouth; do
     if ! grep -qx "${mod}" <<<"${modules}"; then
         echo "ERROR: ${initramfs} missing dracut module '${mod}'" >&2
         exit 1
@@ -316,6 +414,12 @@ for mod in btrfs ostree bootc virtiofs; do
 done
 
 listing="$(lsinitrd "${initramfs}")"
+for pat in '(^| )usr/lib64/cryptsetup/libcryptsetup-token-systemd-tpm2\.so$' '(^| )usr/lib64/libtss2-esys\.so'; do
+    if ! grep -Eq "${pat}" <<<"${listing}"; then
+        echo "ERROR: ${initramfs} missing expected TPM2 library pattern '${pat}'" >&2
+        exit 1
+    fi
+done
 if grep -qx 'CONFIG_BTRFS_FS=y' "${kconfig}"; then
     grep -Eq '(^| )usr/(s)?bin/btrfs$' <<<"${listing}" || {
         echo "ERROR: ${initramfs} missing btrfs userspace binary" >&2
@@ -332,6 +436,10 @@ else
 fi
 grep -Eq '(^| )usr/lib/systemd/systemd-volatile-root$' <<<"${listing}" || {
     echo "ERROR: ${initramfs} missing systemd-volatile-root" >&2
+    exit 1
+}
+grep -Eq '(^| )usr/share/plymouth/themes/spinner/watermark\.png$' <<<"${listing}" || {
+    echo "ERROR: ${initramfs} missing Gelatinous OS Plymouth watermark" >&2
     exit 1
 }
 for vendor in AuthenticAMD GenuineIntel; do
@@ -448,7 +556,7 @@ if [[ "${repos}" != "hummingbird.repo" ]]; then
     echo "${repos}" >&2
     exit 1
 fi
-leaked_keys="$(rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep -iE '^gpg-pubkey-(36f612dc|c95b321b)' || true)"
+leaked_keys="$(rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep -iE '^gpg-pubkey-(36f612dc|c95b321b|eb4c1bfd)' || true)"
 if [[ -n "${leaked_keys}" ]]; then
     echo "ERROR: leaked build-only GPG pubkey(s) in rpmdb: ${leaked_keys}" >&2
     exit 1

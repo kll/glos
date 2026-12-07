@@ -34,9 +34,14 @@ systemctl mask bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service
 required_enabled=(
     cosmic-greeter.service
     cosmic-greeter-daemon.service
+    gelatinous-oem-handoff.path
+    gelatinous-luks-guard.service
+    gelatinous-tpm2-reenroll.service
     accounts-daemon.service
     power-profiles-daemon.service
     upower.service
+    bluetooth.service
+    ModemManager.service
     systemd-resolved.service
     NetworkManager.service
     firewalld.service
@@ -86,7 +91,47 @@ for unit in bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service; d
 done
 rpm -V bootc
 
-# Verify base desktop tooling (Homebrew archive, UID guards, Flathub remote, uupd, ujust).
+# Ensure greetd runtime, LUKS guard, OEM handoff, and TPM2 re-enroll helper scripts are executable and provision
+# system users (including cosmic-initial-setup) before bootc container lint.
+chmod 0755 /usr/libexec/gelatinous-greetd-config /usr/libexec/gelatinous-luks-guard /usr/libexec/gelatinous-oem-handoff /usr/libexec/gelatinous-tpm2-reenroll
+systemd-sysusers
+
+initial_setup_uid="$(id -u cosmic-initial-setup)"
+if [[ "${initial_setup_uid}" -ge 1000 ]]; then
+    echo "ERROR: expected cosmic-initial-setup UID < 1000, got '${initial_setup_uid}'" >&2
+    exit 1
+fi
+id -nG cosmic-initial-setup | grep -qw video
+rpm -V cosmic-greeter
+test ! -e /etc/greetd/cosmic-greeter-runtime.toml
+
+# Verify base desktop tooling and Gelatinous OS branding assets.
+cryptsetup --version >/dev/null
+command -v tpm2 >/dev/null
+plymouth --help >/dev/null
+fastfetch --version >/dev/null
+test -x /usr/lib/opt/google/chrome/google-chrome
+/usr/bin/google-chrome-stable --version >/dev/null
+test -f /usr/lib/tmpfiles.d/gelatinous-google-chrome.conf
+grep -qF '"google-chrome"' /usr/share/cosmic/com.system76.CosmicAppList/v1/favorites
+test -f /usr/lib/systemd/resolved.conf.d/10-gelatinous-mdns.conf
+test -f /usr/lib/NetworkManager/conf.d/10-gelatinous-mdns.conf
+test ! -e /etc/cron.daily/google-chrome
+test -f /etc/fastfetch/config.jsonc
+test -f /usr/share/glos/fastfetch-logo.txt
+test -f /usr/share/icons/hicolor/256x256/apps/glos-logo.png
+test -f /usr/share/pixmaps/system-logo-white.png
+test -f /usr/share/plymouth/themes/spinner/watermark.png
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f /usr/share/icons/hicolor
+fi
+command -v wpa_supplicant >/dev/null
+command -v iw >/dev/null
+test -f /usr/share/dbus-1/system-services/fi.w1.wpa_supplicant1.service
+test -f /usr/lib/firmware/regulatory.db
+compgen -G '/usr/lib64/NetworkManager/*/libnm-device-plugin-wifi.so' >/dev/null
+compgen -G '/usr/lib64/NetworkManager/*/libnm-device-plugin-bluetooth.so' >/dev/null
+compgen -G '/usr/lib64/NetworkManager/*/libnm-device-plugin-wwan.so' >/dev/null
 test -f /usr/share/homebrew.tar.zst
 test -f /etc/flatpak/remotes.d/flathub.flatpakrepo
 grep -qx 'DeployCollectionID=org.flathub.Stable' /etc/flatpak/remotes.d/flathub.flatpakrepo

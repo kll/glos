@@ -1,0 +1,11 @@
+[Unit]
+Description=Transfer COSMIC OEM initial setup settings to newly created user
+ConditionKernelCommandLine=!gelatinous.live
+After=accounts-daemon.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=2
+ExecStart=/usr/libexec/gelatinous-oem-handoff

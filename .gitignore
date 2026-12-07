@@ -1,5 +1,8 @@
 output/
 *.raw
+*.iso
+__pycache__/
+*.py[cod]
 *.qcow2
 *.oci.tar
 .cache/

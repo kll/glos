@@ -1,0 +1,120 @@
+#!/usr/bin/bash
+# Bridge cosmic-initial-setup OEM completion to the newly created UID 1000+ user
+# until upstream pop-os/cosmic-greeter PR #267 (InitialSetupEnd) lands.
+set -euo pipefail
+
+has_karg() {
+    local target="$1" arg
+    local -a cmdline=()
+    read -r -a cmdline </proc/cmdline
+    for arg in "${cmdline[@]}"; do
+        [[ "${arg}" == "${target}" ]] && return 0
+    done
+    return 1
+}
+
+if has_karg gelatinous.live; then
+    exit 0
+fi
+
+if [[ -e /run/gelatinous-luks-empty-slot ]]; then
+    echo "ERROR: gelatinous-oem-handoff: refusing to finish OEM setup while /run/gelatinous-luks-empty-slot exists" >&2
+    exit 1
+fi
+
+OEM_HOME="/run/cosmic-initial-setup"
+DONE_MARKER="${OEM_HOME}/.config/cosmic-initial-setup-done"
+if [[ ! -f "${DONE_MARKER}" ]]; then
+    exit 0
+fi
+
+user="" uid="" gid="" home_dir="" real_home=""
+fb_user="" fb_uid="" fb_gid="" fb_real_home="" fb_pw_hash="" fb_in_wheel=0
+for _ in $(seq 1 60); do
+    fb_user="" fb_uid="" fb_gid="" fb_real_home="" fb_pw_hash="" fb_in_wheel=0
+    line="$(awk -F: '$3 >= 1000 && $3 < 60000 && $1 != "nobody" { print $1 "\t" $3 "\t" $4 "\t" $6; exit }' /etc/passwd || true)"
+    if [[ -n "${line}" ]]; then
+        IFS=$'\t' read -r cand_user cand_uid cand_gid home_dir <<<"${line}"
+        cand_real_home="$(realpath -m "${home_dir}")"
+        pw_hash="$(getent shadow "${cand_user}" 2>/dev/null | cut -d: -f2 || true)"
+        in_wheel=0
+        if [[ " $(id -nG "${cand_user}" 2>/dev/null || true) " == *" wheel "* ]]; then
+            in_wheel=1
+        fi
+        if [[ -n "${cand_real_home}" && -d "${cand_real_home}" ]]; then
+            if [[ "${pw_hash}" == \$* && "${in_wheel}" == 1 ]]; then
+                user="${cand_user}"
+                uid="${cand_uid}"
+                gid="${cand_gid}"
+                real_home="${cand_real_home}"
+                break
+            fi
+            fb_user="${cand_user}"
+            fb_uid="${cand_uid}"
+            fb_gid="${cand_gid}"
+            fb_real_home="${cand_real_home}"
+            fb_pw_hash="${pw_hash}"
+            fb_in_wheel="${in_wheel}"
+        fi
+    fi
+    sleep 0.25
+done
+
+if [[ -z "${user}" || -z "${real_home}" ]]; then
+    if [[ -n "${fb_user}" && -n "${fb_real_home}" ]]; then
+        reasons=()
+        [[ "${fb_in_wheel}" == 1 ]] || reasons+=("not in wheel")
+        [[ "${fb_pw_hash}" == \$* ]] || reasons+=("no hashed password in shadow")
+        echo "WARNING: gelatinous-oem-handoff: proceeding with UID >= 1000 user ${fb_user} (${reasons[*]:-strict check skipped})" >&2
+        user="${fb_user}"
+        uid="${fb_uid}"
+        gid="${fb_gid}"
+        real_home="${fb_real_home}"
+    else
+        echo "ERROR: gelatinous-oem-handoff: no UID >= 1000 user with existing home directory found after 15s" >&2
+        awk -F: '$3 >= 1000 && $3 < 60000 && $1 != "nobody" { print }' /etc/passwd >&2 || true
+        exit 1
+    fi
+fi
+
+for _ in $(seq 1 20); do
+    if ! pgrep -u cosmic-initial-setup -f '[/]usr/bin/cosmic-initial-setup' >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.25
+done
+
+if [[ ! -e "${real_home}/.config/cosmic-initial-setup-done" ]]; then
+    mkdir -p "${real_home}/.config" "${real_home}/.local/state"
+    if [[ -d "${OEM_HOME}/.config/cosmic" ]]; then
+        mkdir -p "${real_home}/.config/cosmic"
+        cp -a "${OEM_HOME}/.config/cosmic/." "${real_home}/.config/cosmic/"
+        rm -f "${real_home}/.config/cosmic/com.system76.CosmicComp/v1/autotile"
+        rmdir --ignore-fail-on-non-empty \
+            "${real_home}/.config/cosmic/com.system76.CosmicComp/v1" \
+            "${real_home}/.config/cosmic/com.system76.CosmicComp" 2>/dev/null || true
+    fi
+    if [[ -d "${OEM_HOME}/.local/state/cosmic" ]]; then
+        mkdir -p "${real_home}/.local/state/cosmic"
+        cp -a "${OEM_HOME}/.local/state/cosmic/." "${real_home}/.local/state/cosmic/"
+    fi
+    install -m 0644 /dev/null "${real_home}/.config/cosmic-initial-setup-done"
+    chown -R "${uid}:${gid}" "${real_home}/.config" "${real_home}/.local"
+    restorecon -RF "${real_home}" 2>/dev/null || true
+    echo "gelatinous-oem-handoff: transferred OEM COSMIC settings to ${user} (${real_home})"
+fi
+
+touch /etc/subuid /etc/subgid
+chmod 0644 /etc/subuid /etc/subgid
+sub_changed=0
+if ! grep -qE "^(${user}|${uid}):" /etc/subuid; then
+    usermod --add-subuids 100000-165535 "${user}"
+    sub_changed=1
+fi
+if ! grep -qE "^(${user}|${uid}):" /etc/subgid; then
+    usermod --add-subgids 100000-165535 "${user}"
+    sub_changed=1
+fi
+if [[ "${sub_changed}" == "1" ]]; then
+    restorecon /etc/subuid /etc/subgid 2>/dev/null || true
+fi

@@ -13,6 +13,8 @@ FROM ${BASE_IMAGE} AS base
 # Fedora repo, GPG key, and RPM cache are mounted so none enter committed image layers.
 RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
     --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
+    --mount=type=bind,source=packages/google-chrome.repo,target=/etc/yum.repos.d/google-chrome.repo,ro \
+    --mount=type=bind,source=packages/RPM-GPG-KEY-google-chrome,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-google-chrome,ro \
     --mount=type=bind,source=packages/cosmic.toml,target=/tmp/cosmic.toml,ro \
     --mount=type=bind,source=scripts/install-packages.sh,target=/tmp/install-packages.sh,ro \
     --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
@@ -51,6 +53,10 @@ RUN --mount=type=bind,source=scripts/rebuild-initramfs.sh,target=/tmp/rebuild-in
 ARG VERSION=dev
 ARG SHA_HEAD=unknown
 ARG IMAGE_CREATED=unknown
+
+RUN --mount=type=bind,source=scripts/configure-branding.sh,target=/tmp/configure-branding.sh,ro \
+    /tmp/configure-branding.sh work && \
+    bootc container lint --fatal-warnings
 
 LABEL org.opencontainers.image.title="Gelatinous OS (COSMIC Work)"
 LABEL org.opencontainers.image.description="Hardened COSMIC desktop bootc image on Fedora Hummingbird"
@@ -115,6 +121,10 @@ ARG VERSION=dev
 ARG SHA_HEAD=unknown
 ARG IMAGE_CREATED=unknown
 
+RUN --mount=type=bind,source=scripts/configure-branding.sh,target=/tmp/configure-branding.sh,ro \
+    /tmp/configure-branding.sh gaming && \
+    bootc container lint --fatal-warnings
+
 LABEL org.opencontainers.image.title="Gelatinous OS (COSMIC Gaming)"
 LABEL org.opencontainers.image.description="COSMIC gaming bootc image with OGC kernel and isolated native Steam"
 LABEL org.opencontainers.image.source="https://gitlab.com/gelatinous/os"
@@ -154,6 +164,10 @@ RUN --mount=type=bind,source=scripts/rebuild-initramfs.sh,target=/tmp/rebuild-in
 ARG VERSION=dev
 ARG SHA_HEAD=unknown
 ARG IMAGE_CREATED=unknown
+
+RUN --mount=type=bind,source=scripts/configure-branding.sh,target=/tmp/configure-branding.sh,ro \
+    /tmp/configure-branding.sh gaming-nvidia && \
+    bootc container lint --fatal-warnings
 
 LABEL org.opencontainers.image.title="Gelatinous OS (COSMIC Gaming NVIDIA)"
 LABEL org.opencontainers.image.description="COSMIC gaming bootc image with OGC kernel, Steam, and NVIDIA open drivers"
