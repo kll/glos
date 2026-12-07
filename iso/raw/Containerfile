@@ -2,6 +2,8 @@
 # on top of a Gelatinous OS image so the resulting bootc raw disk image acts as
 # both live install media (`ro gelatinous.live`) and the block-copied target OS.
 ARG SOURCE_IMAGE=invalid.invalid/must-pass-source-image:unset
+# Keep BUILDER_IMAGE on Fedora 44 to match packages/fedora-44.repo and Hummingbird
+# os-minimal's glibc 2.43 / openssl-libs 3.5 (libcrypto.so.3) ABI (F45+ uses 2.44 / 4.0; F46 is Rawhide).
 ARG BUILDER_IMAGE=registry.fedoraproject.org/fedora:44@sha256:cf8ee9c9b81ace2c8f9d8d61508bbced7deba4c98d683b5635633c2f8c796bf7
 
 # Build systemd-sysinstall, systemd-repart, and systemd-cryptenroll from pinned
