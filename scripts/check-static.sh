@@ -73,6 +73,11 @@ digest_re = re.compile(r"@sha256:[a-f0-9]{64}$")
 arg_img_re = re.compile(r"^ARG\s+([A-Z0-9_]*_IMAGE)=(.+)$", re.MULTILINE)
 commit_re = re.compile(r"^[0-9a-f]{40}$")
 arg_ref_re = re.compile(r"^ARG\s+(SYSTEMD_REF|GS_REF|BP_REF)=(.+)$", re.MULTILINE)
+fedora_builder_re = re.compile(r"^registry\.fedoraproject\.org/fedora:([0-9]+)@sha256:[a-f0-9]{64}$")
+fedora_repo_re = re.compile(r"packages/fedora-([0-9]+)\.repo")
+
+fedora_repo_versions: set[str] = set()
+builder_ver: str | None = None
 
 for cfile in (root / "Containerfile", root / "Containerfile.kernel", root / "iso" / "raw" / "Containerfile"):
     text = cfile.read_text(encoding="utf-8")
@@ -85,12 +90,29 @@ for cfile in (root / "Containerfile", root / "Containerfile.kernel", root / "iso
             continue
         if not digest_re.search(val):
             sys.exit(f"ERROR: {cfile} ARG {name}='{val}' is not pinned by @sha256:<64-hex>")
+    if cfile in (root / "Containerfile", root / "iso" / "raw" / "Containerfile"):
+        repo_vers = set(fedora_repo_re.findall(text))
+        if not repo_vers:
+            sys.exit(f"ERROR: no packages/fedora-<N>.repo reference found in {cfile}")
+        fedora_repo_versions.update(repo_vers)
     if cfile == root / "iso" / "raw" / "Containerfile":
+        builder_val = dict(matches).get("BUILDER_IMAGE", "").strip()
+        bm = fedora_builder_re.fullmatch(builder_val)
+        if not bm:
+            sys.exit(f"ERROR: {cfile} ARG BUILDER_IMAGE='{builder_val}' must pin registry.fedoraproject.org/fedora:<N>@sha256:<64-hex>")
+        builder_ver = bm.group(1)
         ref_matches = dict(arg_ref_re.findall(text))
         for ref_name in ("SYSTEMD_REF", "GS_REF", "BP_REF"):
             ref_val = ref_matches.get(ref_name, "").strip()
             if not commit_re.fullmatch(ref_val):
                 sys.exit(f"ERROR: {cfile} ARG {ref_name}='{ref_val}' is not pinned to a 40-hex commit SHA")
+
+if len(fedora_repo_versions) != 1 or builder_ver not in fedora_repo_versions:
+    sys.exit(
+        f"ERROR: iso/raw/Containerfile BUILDER_IMAGE Fedora version ({builder_ver}) "
+        f"does not match mounted repo versions ({sorted(fedora_repo_versions)})"
+    )
+print(f"Installer builder Fedora version check passed (fedora:{builder_ver} matches packages/fedora-{builder_ver}.repo).")
 
 def strip_yaml_comment(line: str) -> str:
     in_single = False
@@ -173,6 +195,23 @@ for pattern in uupd_mgr.get("matchStrings", []):
 
 if not uupd_matched:
     sys.exit("ERROR: renovate.json customManagers regex did not match Containerfile UUPD_VERSION/UUPD_SHA256")
+
+package_rules = renovate.get("packageRules", [])
+for idx, rule in enumerate(package_rules):
+    if "allowedVersions" in rule and "matchUpdateTypes" in rule:
+        sys.exit(f"ERROR: renovate.json packageRules[{idx}] cannot combine allowedVersions and matchUpdateTypes")
+
+has_fedora_builder_guard = any(
+    "dockerfile" in rule.get("matchManagers", [])
+    and "iso/raw/Containerfile" in rule.get("matchFileNames", [])
+    and "registry.fedoraproject.org/fedora" in rule.get("matchPackageNames", [])
+    and "major" in rule.get("matchUpdateTypes", [])
+    and rule.get("enabled") is False
+    for rule in package_rules
+)
+if not has_fedora_builder_guard:
+    sys.exit("ERROR: renovate.json missing disabled major-update guard for iso/raw/Containerfile registry.fedoraproject.org/fedora")
+print("Renovate Fedora builder major-bump guard check passed.")
 PY
 
 echo "All static checks passed."

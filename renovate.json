@@ -32,7 +32,7 @@
   ],
   "packageRules": [
     {
-      "description": "Ignore placeholder KERNEL_CACHE_IMAGE default in Containerfile; gaming builds remain local-only in Milestone 3A.",
+      "description": "Ignore placeholder KERNEL_CACHE_IMAGE (Containerfile) and SOURCE_IMAGE (iso/raw/Containerfile) defaults.",
       "matchManagers": [
         "dockerfile"
       ],
@@ -83,6 +83,45 @@
         "gitlabci"
       ],
       "groupName": "GitLab CI helper images",
+      "schedule": [
+        "before 6am on monday"
+      ],
+      "pinDigests": true,
+      "automerge": false
+    },
+    {
+      "description": "Block Fedora release tag bumps in iso/raw/Containerfile; builder ABI must match Hummingbird os-minimal (glibc 2.43 / openssl-libs 3.5) and packages/fedora-44.repo (also prevents jumping to Fedora 46 / Rawhide).",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchFileNames": [
+        "iso/raw/Containerfile"
+      ],
+      "matchPackageNames": [
+        "registry.fedoraproject.org/fedora"
+      ],
+      "matchUpdateTypes": [
+        "major",
+        "minor",
+        "patch"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Refresh iso/raw/Containerfile Fedora 44 builder digest weekly for manual review (not built in GitLab CI).",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchFileNames": [
+        "iso/raw/Containerfile"
+      ],
+      "matchPackageNames": [
+        "registry.fedoraproject.org/fedora"
+      ],
+      "matchUpdateTypes": [
+        "digest"
+      ],
+      "groupName": "installer builder image",
       "schedule": [
         "before 6am on monday"
       ],
