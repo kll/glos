@@ -74,7 +74,7 @@ sign-work:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE != "merge_request_event"'
   image:
     # Chainguard cosign image includes /bin/sh (unlike distroless ghcr.io/sigstore/cosign/cosign).
-    name: cgr.dev/chainguard/cosign:latest@sha256:5a0483b9f2b69ce8a2097f090e54a23d5db713ef8ae878a5e18aff96aadec95c
+    name: cgr.dev/chainguard/cosign:latest@sha256:456e33cee809bdf61642b2b9360429ddb5751f1a38e90b74544fd5b0693fdc0d
     entrypoint: [""]
   id_tokens:
     SIGSTORE_ID_TOKEN:
