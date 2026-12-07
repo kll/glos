@@ -1,0 +1,13 @@
+[Unit]
+Description=Re-enroll LUKS2 TPM2 token to bare-metal PCR 7 after Ventoy install
+ConditionKernelCommandLine=!gelatinous.live
+ConditionPathExists=/etc/gelatinous/tpm2-reenroll-pcr7
+After=local-fs.target systemd-udevd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/gelatinous-tpm2-reenroll
+
+[Install]
+WantedBy=multi-user.target

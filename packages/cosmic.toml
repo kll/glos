@@ -38,6 +38,14 @@ packages = [
     "wireplumber",
     "upower",
     "bluez",
+    "NetworkManager-wifi",
+    "NetworkManager-bluetooth",
+    "NetworkManager-wwan",
+    "NetworkManager-config-connectivity-fedora",
+    "wpa_supplicant",
+    "wireless-regdb",
+    "iw",
+    "ModemManager",
     "systemd-resolved",
     "xdg-desktop-portal-gtk",
     "btrfs-progs",
@@ -52,15 +60,28 @@ packages = [
     "gvfs-nfs",
     "udisks2",
     "libblockdev-btrfs",
+    "cryptsetup",
+    "tpm2-tools",
+    "plymouth",
+    "plymouth-system-theme",
+    "plymouth-theme-spinner",
 ]
 # Note: Hummingbird os-minimal ships shadow-utils (passwd) and podman.
 
 [cli_tools]
 packages = [
+    "fastfetch",
     "just",
     "gum",
     "fzf",
     "git-core",
+]
+
+[browser]
+# Intentional exception to Flatpak-first: provides a working browser during live
+# boot and native .local mDNS resolution without Flatpak NSS/sandbox workarounds.
+packages = [
+    "google-chrome-stable",
 ]
 
 [firmware]

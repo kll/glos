@@ -5,7 +5,12 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 
 shopt -s nullglob
-scripts=(scripts/*.sh)
+scripts=(
+    scripts/*.sh
+    iso/raw/*.sh
+    iso/raw/src/usr/libexec/*
+    system_files/common/usr/libexec/*
+)
 shopt -u nullglob
 if [[ ${#scripts[@]} -eq 0 ]]; then
     echo "ERROR: no shell scripts found under scripts/" >&2
@@ -20,7 +25,12 @@ echo "bash -n passed for ${#scripts[@]} script(s)."
 ./scripts/check-pins.sh
 echo "Containerfile/Containerfile.kernel pin sync passed."
 
+python3 -m py_compile iso/raw/medium.py iso/raw/test_medium.py
+python3 -m unittest discover -s iso/raw -p 'test_*.py'
+echo "iso/raw/medium.py unit tests passed."
+
 python3 - "${REPO_ROOT}" <<'PY'
+import configparser
 import json
 import re
 import sys
@@ -48,19 +58,39 @@ for tf in toml_files:
         tomllib.load(f)
 print(f"TOML validation passed for {len(toml_files)} file(s).")
 
+pages_conf = root / "iso" / "raw" / "src" / "usr" / "share" / "gelatinous" / "gnome-setup" / "pages.conf"
+if not pages_conf.is_file():
+    sys.exit(f"ERROR: missing expected INI file {pages_conf}")
+cp = configparser.ConfigParser(interpolation=None)
+cp.read(pages_conf, encoding="utf-8")
+if not cp.get("modes", "live-initial-setup", fallback=""):
+    sys.exit(f"ERROR: {pages_conf} missing [modes].live-initial-setup")
+if not cp.get("page:installer", "post-install-unit", fallback=""):
+    sys.exit(f"ERROR: {pages_conf} missing [page:installer].post-install-unit")
+print("INI validation passed for gnome-setup pages.conf.")
+
 digest_re = re.compile(r"@sha256:[a-f0-9]{64}$")
 arg_img_re = re.compile(r"^ARG\s+([A-Z0-9_]*_IMAGE)=(.+)$", re.MULTILINE)
+commit_re = re.compile(r"^[0-9a-f]{40}$")
+arg_ref_re = re.compile(r"^ARG\s+(SYSTEMD_REF|GS_REF|BP_REF)=(.+)$", re.MULTILINE)
 
-for cfile in (root / "Containerfile", root / "Containerfile.kernel"):
-    matches = arg_img_re.findall(cfile.read_text(encoding="utf-8"))
+for cfile in (root / "Containerfile", root / "Containerfile.kernel", root / "iso" / "raw" / "Containerfile"):
+    text = cfile.read_text(encoding="utf-8")
+    matches = arg_img_re.findall(text)
     if not matches:
         sys.exit(f"ERROR: no ARG *_IMAGE entries found in {cfile}")
     for name, val in matches:
         val = val.strip()
-        if name == "KERNEL_CACHE_IMAGE" and val.startswith("invalid.invalid/"):
+        if name in ("KERNEL_CACHE_IMAGE", "SOURCE_IMAGE") and val.startswith("invalid.invalid/"):
             continue
         if not digest_re.search(val):
-            sys.exit(f"ERROR: {cfile.name} ARG {name}='{val}' is not pinned by @sha256:<64-hex>")
+            sys.exit(f"ERROR: {cfile} ARG {name}='{val}' is not pinned by @sha256:<64-hex>")
+    if cfile == root / "iso" / "raw" / "Containerfile":
+        ref_matches = dict(arg_ref_re.findall(text))
+        for ref_name in ("SYSTEMD_REF", "GS_REF", "BP_REF"):
+            ref_val = ref_matches.get(ref_name, "").strip()
+            if not commit_re.fullmatch(ref_val):
+                sys.exit(f"ERROR: {cfile} ARG {ref_name}='{ref_val}' is not pinned to a 40-hex commit SHA")
 
 def strip_yaml_comment(line: str) -> str:
     in_single = False

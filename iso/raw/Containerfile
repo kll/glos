@@ -1,0 +1,201 @@
+# Image-based installer layer (ADR-0001): builds gnome-setup and systemd-sysinstall
+# on top of a Gelatinous OS image so the resulting bootc raw disk image acts as
+# both live install media (`ro gelatinous.live`) and the block-copied target OS.
+ARG SOURCE_IMAGE=invalid.invalid/must-pass-source-image:unset
+ARG BUILDER_IMAGE=registry.fedoraproject.org/fedora:44@sha256:2009bed0eea039875805c29710f9cdfb89bbd1bc68c2d7970ef12ffb0e85d0a4
+
+# Build systemd-sysinstall, systemd-repart, and systemd-cryptenroll from pinned
+# hanthor/systemd (includes --install-kernel=no / --install-boot-loader=no and
+# dry-run partitionCount for gnome-setup empty-disk detection), isolated from host systemd.
+FROM ${BUILDER_IMAGE} AS sysinstall
+ARG SYSTEMD_REPO=https://github.com/hanthor/systemd.git
+ARG SYSTEMD_REF=04591afb2a1307586683591da8f9d87c315fea27
+RUN dnf -y install --setopt=install_weak_deps=False \
+        git gcc meson ninja-build gperf diffutils patchelf pkgconf-pkg-config python3-jinja2 \
+        libcap-devel libmount-devel libblkid-devel libfdisk-devel cryptsetup-devel \
+        openssl-devel tpm2-tss-devel libxcrypt-devel libselinux-devel libseccomp-devel && \
+    [[ "${SYSTEMD_REF}" =~ ^[0-9a-f]{40}$ ]] && \
+    git init -q /src && \
+    git -C /src fetch -q --depth 1 "${SYSTEMD_REPO}" "${SYSTEMD_REF}" && \
+    git -C /src checkout -q FETCH_HEAD && \
+    test "$(git -C /src rev-parse HEAD)" = "${SYSTEMD_REF}" && \
+    meson setup /build /src --prefix=/usr --libdir=/usr/lib64 --buildtype=release \
+        -Dmode=release -Dshared-lib-tag=gelatinous-sysinstall -Dtests=false -Dman=disabled -Dhtml=disabled \
+        -Dbootloader=disabled -Dukify=disabled -Dtranslations=false -Dpolkit=enabled \
+        -Dtpm2=enabled -Dlibcryptsetup=enabled -Dfdisk=enabled -Dblkid=enabled -Dopenssl=enabled && \
+    ninja -C /build systemd-sysinstall systemd-repart systemd-cryptenroll && \
+    install -D -m 0755 -t /out/usr/libexec/gelatinous-sysinstall \
+        /build/systemd-sysinstall /build/systemd-repart /build/systemd-cryptenroll && \
+    install -D -m 0755 -t /out/usr/lib64/gelatinous-sysinstall /build/src/shared/libsystemd-shared-gelatinous-sysinstall.so && \
+    patchelf --set-rpath /usr/lib64/gelatinous-sysinstall /out/usr/libexec/gelatinous-sysinstall/systemd-* && \
+    install -D -m 0644 -t /out/usr/share/polkit-1/actions \
+        /src/src/sysinstall/io.systemd.sysinstall.policy /src/src/cryptenroll/io.systemd.cryptenroll.policy && \
+    echo "${SYSTEMD_REF}" > /out/usr/libexec/gelatinous-sysinstall/SOURCE_REF
+
+# Build gnome-setup (GNOME STF installer) and blueprint-compiler from pinned commits.
+# Session user units are omitted (autostarted in live COSMIC session) and the desktop
+# file is stashed outside /usr/share/applications so installed systems never show it.
+FROM ${BUILDER_IMAGE} AS gnome-setup
+ARG GS_REPO=https://github.com/hanthor/gnome-setup.git
+ARG GS_REF=dac255e97d897d17e14e91979de72c2908da236e
+ARG BP_REPO=https://gitlab.gnome.org/GNOME/blueprint-compiler.git
+ARG BP_REF=ed35ac74de0c1bb1f5e852410b97edd1f08904c9
+RUN dnf -y install --setopt=install_weak_deps=False \
+        git cargo rust meson ninja-build gcc gettext gettext-devel desktop-file-utils python3-gobject \
+        patchelf glib2-devel gtk4-devel libadwaita-devel gnome-desktop4-devel appstream-devel && \
+    [[ "${BP_REF}" =~ ^[0-9a-f]{40}$ ]] && \
+    git init -q /bp && \
+    git -C /bp fetch -q --depth 1 "${BP_REPO}" "${BP_REF}" && \
+    git -C /bp checkout -q FETCH_HEAD && \
+    test "$(git -C /bp rev-parse HEAD)" = "${BP_REF}" && \
+    meson setup /bp/build /bp --prefix=/usr && \
+    meson install -C /bp/build && \
+    [[ "${GS_REF}" =~ ^[0-9a-f]{40}$ ]] && \
+    git init -q /src && \
+    git -C /src fetch -q --depth 1 "${GS_REPO}" "${GS_REF}" && \
+    git -C /src checkout -q FETCH_HEAD && \
+    test "$(git -C /src rev-parse HEAD)" = "${GS_REF}" && \
+    meson setup /src/build /src --prefix=/usr --libdir=lib --buildtype=release && \
+    meson compile -C /src/build && \
+    meson install -C /src/build --destdir /out && \
+    # Hummingbird's libxkbregistry.so.0 links libxml2.so.16 (2.15), while Fedora 44's \
+    # libappstream.so.5 (first in DT_NEEDED) links libxml2.so.2 (2.12). Prepend \
+    # libxml2.so.16 so 2.15 symbols win globally and evdev.xml DTD validation succeeds. \
+    patchelf --add-needed libxml2.so.16 /out/usr/bin/gnome-setup && \
+    install -d /out/usr/share/gelatinous/gnome-setup && \
+    mv /out/usr/share/applications/org.gnome.Setup.desktop /out/usr/share/gelatinous/gnome-setup/ && \
+    rm -rf /out/usr/lib/systemd/user /out/usr/lib/gnome-setup/definitions && \
+    ln -s /run/gelatinous-live/repart.d /out/usr/lib/gnome-setup/definitions && \
+    echo "${GS_REF}" > /out/usr/share/gelatinous/gnome-setup/SOURCE_REF
+
+# Extract signed grub2-efi-x64-cdboot (gcdx64.efi + unicode.pf2) from Fedora 44 without
+# installing it into the OS rpmdb so the published OS image stays unchanged.
+FROM ${BUILDER_IMAGE} AS cdboot
+RUN set -euo pipefail; \
+    dnf -y install --setopt=install_weak_deps=False grub2-efi-x64-cdboot python3; \
+    gcd="$(find /usr/lib/efi/grub2 -name gcdx64.efi | sort | tail -n1)"; \
+    test -n "${gcd}" && test -f "${gcd}"; \
+    python3 -c 'import struct, sys; data = open(sys.argv[1], "rb").read(); pe_off = struct.unpack_from("<I", data, 0x3C)[0]; sec_off, sec_sz = struct.unpack_from("<II", data, pe_off + 24 + 112 + 4 * 8); sys.exit("ERROR: gcdx64.efi unsigned") if (sec_off == 0 or sec_sz == 0) else None; sys.exit("ERROR: gcdx64.efi missing /EFI/BOOT prefix") if b"/EFI/BOOT" not in data else None' "${gcd}"; \
+    install -D -m 0644 "${gcd}" /out/usr/share/gelatinous/iso/gcdx64.efi; \
+    if [[ -f /boot/grub2/fonts/unicode.pf2 ]]; then \
+        install -D -m 0644 /boot/grub2/fonts/unicode.pf2 /out/usr/share/gelatinous/iso/unicode.pf2; \
+    fi
+
+FROM ${SOURCE_IMAGE}
+
+# Install only the GTK4/libadwaita runtime libraries needed by gnome-setup inside the
+# live installer layer, keeping the published OS image free of GTK4 runtime libs.
+RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
+    --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
+    --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
+    set -euo pipefail; \
+    keys_before="$(mktemp)"; \
+    hum_before="$(mktemp)"; \
+    trap 'rm -f "${keys_before}" "${hum_before}"' EXIT; \
+    rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | sort -u > "${keys_before}" || true; \
+    rpm -qa --qf '%{NAME}.%{ARCH}\t%{RELEASE}\n' | awk -F'\t' '$2 ~ /\.hum[0-9]+(\.|$)/ {print $1}' | sort -u > "${hum_before}"; \
+    dnf5 -y install --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
+        gtk4 libadwaita gnome-desktop4 libglvnd-gles libglvnd-opengl; \
+    for forbidden in gnome-shell mutter gdm xdg-desktop-portal-gnome rpm-ostree; do \
+        if rpm -q --quiet "${forbidden}"; then \
+            echo "ERROR: forbidden package installed in installer layer: ${forbidden}" >&2; \
+            exit 1; \
+        fi; \
+    done; \
+    if rpm -qa --qf '%{NAME}.%{ARCH}\n' | grep -q '\.i686$'; then \
+        echo "ERROR: unexpected .i686 RPM installed in installer layer" >&2; \
+        exit 1; \
+    fi; \
+    rpm -qa --qf '%{NAME}.%{ARCH}\t%{RELEASE}\n' | python3 -c 'import re, sys; h = re.compile(r"\.hum[0-9]+(\.|$)"); exp = {l.strip() for l in open(sys.argv[1]) if l.strip()}; inst = {}; [inst.setdefault(l.split("\t", 1)[0], []).append(l.rstrip("\n").split("\t", 1)[1]) for l in sys.stdin if "\t" in l]; bad = {p: inst.get(p) for p in sorted(exp) if not inst.get(p) or any(not h.search(r) for r in inst.get(p))}; sys.exit(f"ERROR: Hummingbird package drift: {bad}" if bad else 0)' "${hum_before}"; \
+    mapfile -t new_keys < <(comm -13 "${keys_before}" <(rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | sort -u) || true); \
+    if [[ ${#new_keys[@]} -gt 0 ]]; then rpm -e "${new_keys[@]}"; fi; \
+    mapfile -t fedora_keys < <(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep '^gpg-pubkey-36f612dc' || true); \
+    if [[ ${#fedora_keys[@]} -gt 0 ]]; then rpm -e "${fedora_keys[@]}"; fi; \
+    rm -rf /var/cache/dnf /var/log/dnf5.log* /var/cache/ldconfig/aux-cache \
+        /usr/lib/sysimage/libdnf5/transaction_history.sqlite*
+
+COPY --from=sysinstall /out/usr/ /usr/
+COPY --from=gnome-setup /out/usr/ /usr/
+COPY --from=cdboot /out/usr/ /usr/
+COPY iso/raw/src/usr/ /usr/
+
+RUN set -euxo pipefail; \
+    find /boot -mindepth 1 -delete; \
+    glib-compile-schemas /usr/share/glib-2.0/schemas; \
+    chmod 0755 /usr/libexec/gelatinous-live-setup /usr/libexec/gelatinous-live-definitions /usr/libexec/gelatinous-sysinstall-post /usr/libexec/gelatinous-live-iso; \
+    install -d /usr/lib/systemd/system/initrd-root-device.target.wants; \
+    ln -sfn ../gelatinous-live-iso.service /usr/lib/systemd/system/initrd-root-device.target.wants/gelatinous-live-iso.service; \
+    chmod 0555 /usr/bin /usr/lib /usr/lib64; \
+    install -m 0644 /usr/share/gelatinous/gnome-setup/pages.conf /usr/lib/gnome-setup/pages.conf; \
+    systemctl enable gelatinous-live-setup.service gelatinous-live-ready.service gelatinous-sysinstall.socket gelatinous-cryptenroll.socket; \
+    mapfile -t kernel_dirs < <(find /usr/lib/modules -mindepth 2 -maxdepth 2 -name vmlinuz -printf '%h\n' | sort -V); \
+    if [[ ${#kernel_dirs[@]} -ne 1 ]]; then \
+        echo "ERROR: expected exactly 1 bootc kernel for live initramfs, found: ${kernel_dirs[*]:-none}" >&2; \
+        exit 1; \
+    fi; \
+    kver="${kernel_dirs[0]##*/}"; \
+    mkdir -p /var/roothome; \
+    dracut --no-hostonly --reproducible --zstd --tmpdir /tmp --kver "${kver}" --force \
+        "/usr/lib/modules/${kver}/initramfs.img" 2>&1 | tee /tmp/dracut.log; \
+    if grep -q 'dracut\[E\]: FAILED' /tmp/dracut.log; then \
+        exit 1; \
+    fi; \
+    rm -rf /var/roothome /tmp/dracut.* /tmp/dracut.log; \
+    modules="$(lsinitrd -m "/usr/lib/modules/${kver}/initramfs.img")"; \
+    for mod in btrfs ostree bootc virtiofs crypt systemd-cryptsetup tpm2-tss plymouth; do \
+        grep -qx "${mod}" <<<"${modules}" || { echo "ERROR: initramfs missing dracut module ${mod}" >&2; exit 1; }; \
+    done; \
+    listing="$(lsinitrd "/usr/lib/modules/${kver}/initramfs.img")"; \
+    for f in \
+        usr/lib/systemd/systemd-volatile-root \
+        usr/lib/systemd/system/gelatinous-live-root.service \
+        usr/lib/systemd/system/gelatinous-live-iso.service \
+        usr/lib/systemd/system/initrd-root-device.target.wants/gelatinous-live-iso.service \
+        usr/libexec/gelatinous-live-iso \
+        usr/lib/systemd/system/ostree-prepare-root.service.d/10-gelatinous-live.conf \
+        usr/lib/systemd/system/bootc-root-setup.service.d/10-gelatinous-live.conf \
+        usr/lib/systemd/system/bootc-root-setup.service \
+        usr/lib/bootc/initramfs-setup \
+        usr/lib64/cryptsetup/libcryptsetup-token-systemd-tpm2.so; do \
+        grep -Eq " ${f}( -> |\$)" <<<"${listing}" || { echo "ERROR: initramfs missing ${f}" >&2; exit 1; }; \
+    done; \
+    grep -Eq 'kernel/drivers/block/loop\.ko' <<<"${listing}"; \
+    grep -Eq 'kernel/fs/isofs/isofs\.ko' <<<"${listing}"; \
+    grep -Eq 'kernel/fs/squashfs/squashfs\.ko' <<<"${listing}"; \
+    grep -Eq '(^| )usr/lib64/libtss2-esys\.so' <<<"${listing}"; \
+    for vendor in AuthenticAMD GenuineIntel; do \
+        grep -q "kernel/x86/microcode/${vendor}\.bin" <<<"${listing}"; \
+    done; \
+    test -f /usr/share/gelatinous/iso/gcdx64.efi; \
+    if ldd /usr/bin/gnome-setup /usr/libexec/gelatinous-sysinstall/systemd-* | grep -q 'not found'; then \
+        ldd /usr/bin/gnome-setup /usr/libexec/gelatinous-sysinstall/systemd-* >&2; \
+        exit 1; \
+    fi; \
+    test -e /usr/lib64/libGLESv2.so.2; \
+    ldd /usr/bin/gnome-setup | awk '/libxml2\.so\.16/{a=NR} /libxml2\.so\.2/{b=NR} END{exit !(a>0 && b>0 && a<b)}'; \
+    python3 -c 'import ctypes, sys; ctypes.CDLL("libxml2.so.16", mode=ctypes.RTLD_GLOBAL); as_lib = ctypes.CDLL("libappstream.so.5"); gd = ctypes.CDLL("libgnome-desktop-4.so.2"); glib = ctypes.CDLL("libglib-2.0.so.0"); gd.gnome_xkb_info_new.restype = ctypes.c_void_p; gd.gnome_xkb_info_get_all_layouts.argtypes = [ctypes.c_void_p]; gd.gnome_xkb_info_get_all_layouts.restype = ctypes.c_void_p; glib.g_list_length.argtypes = [ctypes.c_void_p]; glib.g_list_length.restype = ctypes.c_uint; info = gd.gnome_xkb_info_new(); ptr = gd.gnome_xkb_info_get_all_layouts(info); count = glib.g_list_length(ptr) if ptr else 0; as_lib.as_context_new.restype = ctypes.c_void_p; ctx = as_lib.as_context_new(); sys.exit(f"ERROR: XKB/AppStream init failed (layouts={count}, ctx={ctx})") if (count < 100 or not ctx) else print(f"XKB + AppStream check OK ({count} layouts)")' 2>&1 | tee /tmp/xkb-check.log; \
+    if grep -qE 'compiled against libxml|Failed to load .*XKB|xkbregistry: ERROR' /tmp/xkb-check.log; then \
+        echo "ERROR: libxml2/xkbregistry warning detected above" >&2; \
+        exit 1; \
+    fi; \
+    rm -f /tmp/xkb-check.log; \
+    /usr/libexec/gelatinous-sysinstall/systemd-sysinstall --version; \
+    test -L /usr/lib/gnome-setup/definitions; \
+    find /var/* -maxdepth 0 -type d ! -name cache -exec rm -fr {} +; \
+    find /var/cache -mindepth 1 -maxdepth 1 -type d -exec rm -fr {} +; \
+    mkdir -p /var/home /efi; \
+    for dir in /run /tmp; do \
+        while IFS= read -r -d '' entry; do \
+            if ! mountpoint -q "${entry}" 2>/dev/null; then rm -rf "${entry}"; fi; \
+        done < <(find "${dir}" -mindepth 1 -maxdepth 1 -print0); \
+    done; \
+    : > /etc/machine-id; \
+    for f in /etc/resolv.conf /etc/hostname; do \
+        if [[ -f "${f}" && ! -L "${f}" && ! -s "${f}" ]] && ! mountpoint -q "${f}" 2>/dev/null; then \
+            rm -f "${f}"; \
+        fi; \
+    done; \
+    test "$(find /etc/yum.repos.d -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)" = "hummingbird.repo"; \
+    bootc container lint --fatal-warnings
+
+LABEL io.gelatinous.installer="1"

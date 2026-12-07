@@ -15,7 +15,7 @@ dracut --no-hostonly --reproducible --zstd --tmpdir /tmp --kver "${kver}" --forc
 rm -rf /var/roothome /tmp/dracut.*
 
 modules="$(lsinitrd -m "${initramfs}")"
-for mod in btrfs ostree bootc virtiofs; do
+for mod in btrfs ostree bootc virtiofs crypt systemd-cryptsetup tpm2-tss plymouth; do
     if ! grep -qx "${mod}" <<<"${modules}"; then
         echo "ERROR: ${initramfs} is missing dracut module '${mod}'" >&2
         exit 1
@@ -23,6 +23,12 @@ for mod in btrfs ostree bootc virtiofs; do
 done
 
 listing="$(lsinitrd "${initramfs}")"
+for pat in '(^| )usr/lib64/cryptsetup/libcryptsetup-token-systemd-tpm2\.so$' '(^| )usr/lib64/libtss2-esys\.so'; do
+    if ! grep -Eq "${pat}" <<<"${listing}"; then
+        echo "ERROR: ${initramfs} is missing expected TPM2 library pattern '${pat}'" >&2
+        exit 1
+    fi
+done
 kconfig="/usr/lib/modules/${kver}/config"
 if grep -qx 'CONFIG_BTRFS_FS=y' "${kconfig}"; then
     if ! grep -Eq '(^| )usr/(s)?bin/btrfs$' <<<"${listing}"; then

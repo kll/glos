@@ -1,0 +1,118 @@
+#!/usr/bin/bash
+# Attach LiveOS/squashfs.img -> LiveOS/os-disk.raw via loop device inside the
+# initrd so bootc's normal root=UUID= mount, volatile overlay, and systemd-repart
+# block copies work identically across UEFI CD-ROM, raw USB .iso, and Ventoy.
+set -euo pipefail
+
+iso_label=""
+root_uuid=""
+read -r -a cmdline </proc/cmdline
+for arg in "${cmdline[@]}"; do
+    case "${arg}" in
+        gelatinous.live.iso=*) iso_label="${arg#gelatinous.live.iso=}" ;;
+        root=UUID=*) root_uuid="${arg#root=UUID=}" ;;
+    esac
+done
+if [[ -z "${iso_label}" ]]; then
+    exit 0
+fi
+
+modprobe -q iso9660 || true
+modprobe -q squashfs || true
+modprobe -q loop || true
+
+mkdir -p /run/gelatinous-live/iso /run/gelatinous-live/squashfs
+
+iso_dev=""
+is_ventoy=0
+ventoy_settled_ran=0
+for ((attempt = 1; attempt <= 120; attempt++)); do
+    if (( attempt >= 3 )) && [[ "${ventoy_settled_ran}" -eq 0 ]] \
+        && [[ ! -e /dev/ventoy && ! -e /dev/mapper/ventoy ]] \
+        && [[ -e /var/lib/dracut/hooks/initqueue/settled/90-ventoy-inotifyd-call.sh ]] \
+        && [[ -x /ventoy/busybox/sh ]]; then
+        ventoy_settled_ran=1
+        /ventoy/busybox/sh /var/lib/dracut/hooks/initqueue/settled/90-ventoy-inotifyd-call.sh || true
+    fi
+
+    if [[ -b /dev/mapper/ventoy ]]; then
+        iso_dev="/dev/mapper/ventoy"
+        is_ventoy=1
+        break
+    elif [[ -b /dev/ventoy ]]; then
+        iso_dev="/dev/ventoy"
+        is_ventoy=1
+        break
+    elif [[ -b "/dev/disk/by-label/${iso_label}" ]]; then
+        iso_dev="/dev/disk/by-label/${iso_label}"
+        break
+    else
+        cand=""
+        read -r cand < <(blkid -t "LABEL=${iso_label}" -o device 2>/dev/null || true) || true
+        if [[ -n "${cand}" && -b "${cand}" ]]; then
+            iso_dev="${cand}"
+            break
+        fi
+    fi
+    sleep 0.5
+done
+
+[[ -n "${iso_dev}" && -b "${iso_dev}" ]] || {
+    echo "gelatinous-live-iso: timed out waiting for ISO label '${iso_label}' or /dev/ventoy" >&2
+    exit 1
+}
+
+if [[ -d /ventoy ]] || [[ "$(dmsetup info -c --noheadings -o name "${iso_dev}" 2>/dev/null || true)" == "ventoy" ]]; then
+    is_ventoy=1
+fi
+
+mount -t iso9660 -o ro "${iso_dev}" /run/gelatinous-live/iso
+
+sq_img="/run/gelatinous-live/iso/LiveOS/squashfs.img"
+[[ -f "${sq_img}" ]] || {
+    echo "gelatinous-live-iso: missing ${sq_img} on ${iso_dev}" >&2
+    exit 1
+}
+sq_loop="$(losetup --find --show --read-only "${sq_img}")"
+mount -t squashfs -o ro "${sq_loop}" /run/gelatinous-live/squashfs
+
+raw_disk="/run/gelatinous-live/squashfs/LiveOS/os-disk.raw"
+[[ -f "${raw_disk}" ]] || {
+    echo "gelatinous-live-iso: missing ${raw_disk}" >&2
+    exit 1
+}
+loop_dev="$(losetup --find --show --read-only --partscan "${raw_disk}")"
+
+printf '%s\n' "${loop_dev}" > /run/gelatinous-live/iso-loop
+printf '%s\n' "${iso_dev}" > /run/gelatinous-live/iso-dev
+if [[ "${is_ventoy}" == "1" ]]; then
+    : > /run/gelatinous-live/ventoy
+    # Ventoy's dracut pre-pivot hooks (e.g. 99-ventoy-udev-rules.sh) write files
+    # into /sysroot/etc before switch_root and before SELinux policy loads, which
+    # forces overlayfs copy-up of /etc onto tmpfs without etc_t labels (leaving
+    # /etc as tmpfs_t and breaking passwd, ldconfig, and hwdb under Enforcing).
+    shopt -s nullglob
+    ventoy_pre_pivot=(
+        /var/lib/dracut/hooks/pre-pivot/*ventoy*
+        /lib/dracut/hooks/pre-pivot/*ventoy*
+    )
+    shopt -u nullglob
+    if [[ "${#ventoy_pre_pivot[@]}" -gt 0 ]]; then
+        rm -f "${ventoy_pre_pivot[@]}"
+    fi
+fi
+
+shopt -s nullglob
+parts=("${loop_dev}"p*)
+shopt -u nullglob
+udevadm trigger --action=change "${loop_dev}" "${parts[@]}" || true
+udevadm settle --timeout=30 || true
+
+if [[ -n "${root_uuid}" ]]; then
+    for ((attempt = 1; attempt <= 30; attempt++)); do
+        if [[ -b "/dev/disk/by-uuid/${root_uuid}" ]]; then
+            break
+        fi
+        sleep 0.5
+    done
+fi

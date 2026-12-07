@@ -1,0 +1,17 @@
+[Unit]
+Description=Gelatinous live: attach ISO squashfs disk image
+DefaultDependencies=no
+ConditionKernelCommandLine=gelatinous.live.iso
+ConditionPathExists=/etc/initrd-release
+After=systemd-udevd.service systemd-udev-trigger.service dracut-pre-udev.service
+Wants=systemd-udevd.service systemd-udev-trigger.service dracut-pre-udev.service
+Before=initrd-root-device.target sysroot.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardError=journal+console
+ExecStart=/usr/libexec/gelatinous-live-iso
+
+[Install]
+WantedBy=initrd-root-device.target

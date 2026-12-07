@@ -1,0 +1,11 @@
+[Unit]
+Description=Gelatinous live: finish the installation on %f
+ConditionKernelCommandLine=gelatinous.live
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gelatinous-sysinstall-post %f
+TimeoutStartSec=30min

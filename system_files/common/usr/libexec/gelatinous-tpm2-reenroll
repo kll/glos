@@ -1,0 +1,68 @@
+#!/usr/bin/bash
+# Upgrade temporary Ventoy PCR-0 TPM2 LUKS2 unlock to bare-metal PCR 7 on first
+# installed boot (Ventoy's MOK alters PCR 7 during live boot).
+set -euo pipefail
+
+if grep -qw gelatinous.live /proc/cmdline || [[ ! -f /etc/gelatinous/tpm2-reenroll-pcr7 ]]; then
+    exit 0
+fi
+
+src="$(findmnt -nvo SOURCE /sysroot 2>/dev/null || true)"
+src="${src%%\[*}"
+if [[ "${src}" != /dev/mapper/luks-* ]]; then
+    exit 0
+fi
+
+mapper_name="${src#/dev/mapper/}"
+luks_dev="$(cryptsetup status "${mapper_name}" | awk '/^[[:space:]]*device:/ {print $2; exit}')"
+[[ -n "${luks_dev}" && -b "${luks_dev}" ]] || {
+    echo "gelatinous-tpm2-reenroll: cannot resolve LUKS device for ${mapper_name}" >&2
+    exit 1
+}
+
+if [[ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null || true)" != "2" ]]; then
+    echo "gelatinous-tpm2-reenroll: no TPM 2.0 device present; skipping" >&2
+    exit 0
+fi
+
+has_pcr7="$(python3 - "$(cryptsetup luksDump --dump-json-metadata "${luks_dev}")" <<'PY'
+import json, sys
+meta = json.loads(sys.argv[1])
+tokens = (meta.get("tokens") or {}).values()
+has7 = any(t.get("type") == "systemd-tpm2" and t.get("tpm2-pcrs") == [7] for t in tokens)
+print("1" if has7 else "0")
+PY
+)"
+
+if [[ "${has_pcr7}" != "1" ]]; then
+    systemd-cryptenroll --unlock-tpm2-device=auto --tpm2-device=auto --tpm2-pcrs=7 "${luks_dev}"
+fi
+
+wipe_csv="$(python3 - "$(cryptsetup luksDump --dump-json-metadata "${luks_dev}")" <<'PY'
+import json, sys
+meta = json.loads(sys.argv[1])
+tokens = list((meta.get("tokens") or {}).values())
+pcr7_slots = set()
+old_slots = set()
+for tok in tokens:
+    if tok.get("type") != "systemd-tpm2":
+        continue
+    slots = {str(s) for s in (tok.get("keyslots") or [])}
+    if tok.get("tpm2-pcrs") == [7]:
+        pcr7_slots.update(slots)
+    else:
+        old_slots.update(slots)
+if not pcr7_slots:
+    sys.exit("ERROR: systemd-tpm2 PCR 7 token not found after enrollment")
+wipe = sorted(old_slots - pcr7_slots, key=lambda s: (int(s) if s.isdigit() else 999, s))
+print(",".join(wipe))
+PY
+)"
+
+if [[ -n "${wipe_csv}" ]]; then
+    systemd-cryptenroll --wipe-slot="${wipe_csv}" "${luks_dev}"
+fi
+
+rm -f /etc/gelatinous/tpm2-reenroll-pcr7
+rmdir --ignore-fail-on-non-empty /etc/gelatinous 2>/dev/null || true
+echo "gelatinous-tpm2-reenroll: upgraded ${luks_dev} TPM2 token to PCR 7 (wiped=${wipe_csv:-none})"

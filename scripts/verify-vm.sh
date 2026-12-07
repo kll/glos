@@ -150,6 +150,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 rm -f "${SERIAL_LOG}" "${QMP_SOCK}" \
+    "${OUT_DIR}/initial-setup.ppm" "${OUT_DIR}/initial-setup.png" \
     "${OUT_DIR}/greeter.ppm" "${OUT_DIR}/greeter.png" \
     "${OUT_DIR}/greeter-user.ppm" "${OUT_DIR}/greeter-user.png" \
     "${OUT_DIR}/desktop.ppm" "${OUT_DIR}/desktop.png" \
@@ -508,13 +509,17 @@ else
     fi
 fi
 
-for _ in $(seq 1 15); do
-    if ssh_vm 'pgrep -x greetd >/dev/null && pgrep -x cosmic-comp >/dev/null && pgrep -x cosmic-greeter >/dev/null'; then
+for _ in $(seq 1 30); do
+    if ssh_vm 'pgrep -x greetd >/dev/null && pgrep -u cosmic-initial-setup -x cosmic-session >/dev/null && pgrep -u cosmic-initial-setup -x cosmic-comp >/dev/null && pgrep -u cosmic-initial-setup -f "/usr/bin/cosmic-initial-setup" >/dev/null'; then
         break
     fi
     sleep 1
 done
-ssh_vm 'pgrep -af "greetd|cosmic-comp|cosmic-greeter"' || { echo "ERROR: expected greeter processes missing" >&2; exit 1; }
+ssh_vm 'pgrep -af "greetd|cosmic-session|cosmic-comp|cosmic-initial-setup"' || { echo "ERROR: expected initial-setup processes missing" >&2; exit 1; }
+ssh_vm 'pgrep -u cosmic-initial-setup -x cosmic-session >/dev/null && pgrep -u cosmic-initial-setup -f "/usr/bin/cosmic-initial-setup" >/dev/null' || {
+    echo "ERROR: cosmic-initial-setup did not autostart on 0-user boot" >&2
+    exit 1
+}
 
 echo "=== 4. Checking SELinux AVC denials at boot ==="
 avcs="$(ssh_vm 'journalctl -b --no-pager | grep -E "avc:\s+denied" || true')"
@@ -532,8 +537,8 @@ if ssh_vm 'command -v ausearch >/dev/null 2>&1'; then
     fi
 fi
 
-sleep 3
-ppm_to_png_and_check "${OUT_DIR}/greeter.ppm" "${OUT_DIR}/greeter.png" "greeter"
+sleep 6
+ppm_to_png_and_check "${OUT_DIR}/initial-setup.ppm" "${OUT_DIR}/initial-setup.png" "initial-setup"
 
 echo "=== 5. Creating test user & testing COSMIC session login ==="
 ssh_vm 'useradd -m -G wheel cosmic && echo "cosmic:cosmic" | chpasswd && ls -ldZ /var/home /var/home/cosmic'
@@ -548,11 +553,15 @@ grep -q ':user_home_dir_t:' <<<"${cosmic_home_ctx}" || { echo "ERROR: /var/home/
 
 ssh_vm 'systemctl restart cosmic-greeter.service'
 for _ in $(seq 1 25); do
-    if ssh_vm 'pgrep -x cosmic-greeter >/dev/null && test "$(pgrep -f "[g]reetd --session-worker" | wc -l)" -ge 2'; then
+    if ssh_vm 'pgrep -u cosmic-greeter -x cosmic-greeter >/dev/null && test "$(pgrep -f "[g]reetd --session-worker" | wc -l)" -ge 2'; then
         break
     fi
     sleep 1
 done
+ssh_vm 'pgrep -u cosmic-greeter -x cosmic-greeter >/dev/null && ! pgrep -u cosmic-initial-setup -f "/usr/bin/cosmic-initial-setup" >/dev/null' || {
+    echo "ERROR: expected cosmic-greeter after user creation (and cosmic-initial-setup absent)" >&2
+    exit 1
+}
 sleep 3
 ppm_to_png_and_check "${OUT_DIR}/greeter-user.ppm" "${OUT_DIR}/greeter-user.png" "greeter-with-user"
 
@@ -572,7 +581,7 @@ for attempt in $(seq 1 30); do
         echo "${auth_err}" >&2
         break
     fi
-    if [[ "${attempt}" -eq 12 && "${retried_login}" -eq 0 ]] && ssh_vm 'pgrep -x cosmic-greeter >/dev/null && ! pgrep -u cosmic >/dev/null'; then
+    if [[ "${attempt}" -eq 12 && "${retried_login}" -eq 0 ]] && ssh_vm 'pgrep -u cosmic-greeter -x cosmic-greeter >/dev/null && ! pgrep -u cosmic >/dev/null'; then
         echo "Note: no user processes started at ${attempt}s and no auth failure logged; retrying password entry via QMP once..."
         qmp_cmd type_and_enter "cosmic"
         retried_login=1

@@ -1,0 +1,42 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+BASE_CFG="/etc/greetd/cosmic-greeter.toml"
+RUNTIME_CFG="/etc/greetd/cosmic-greeter-runtime.toml"
+
+if [[ ! -f "${BASE_CFG}" ]]; then
+    echo "ERROR: missing base greetd config ${BASE_CFG}" >&2
+    exit 1
+fi
+
+tmp="$(mktemp /etc/greetd/.cosmic-greeter-runtime.XXXXXX)"
+cleanup() {
+    rm -f "${tmp}"
+}
+trap cleanup EXIT
+
+cat "${BASE_CFG}" > "${tmp}"
+
+if grep -qw gelatinous.live /proc/cmdline && id liveuser >/dev/null 2>&1; then
+    cat >> "${tmp}" <<'EOF'
+
+[initial_session]
+command = "/usr/bin/start-cosmic"
+user = "liveuser"
+EOF
+elif ! grep -qw gelatinous.live /proc/cmdline \
+    && [[ ! -e /etc/gelatinous/skip-initial-setup ]] \
+    && id cosmic-initial-setup >/dev/null 2>&1 \
+    && ! awk -F: '$3 >= 1000 && $3 < 60000 && $1 != "nobody" { found=1 } END { exit !found }' /etc/passwd; then
+    cat >> "${tmp}" <<'EOF'
+
+[initial_session]
+command = "/usr/bin/start-cosmic"
+user = "cosmic-initial-setup"
+EOF
+fi
+
+chmod 0644 "${tmp}"
+mv -f "${tmp}" "${RUNTIME_CFG}"
+trap - EXIT
+restorecon "${RUNTIME_CFG}" 2>/dev/null || true

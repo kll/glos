@@ -1,0 +1,46 @@
+#!/usr/bin/bash
+# Prepare the ephemeral RAM-overlay live session when booted with `gelatinous.live`.
+set -euo pipefail
+
+user=liveuser
+home="/var/home/${user}"
+
+# Skip cosmic-initial-setup in the live session RAM overlay (it runs on installed first boot).
+rm -f /etc/xdg/autostart/com.system76.CosmicInitialSetup.desktop
+
+if ! id "${user}" >/dev/null 2>&1; then
+    useradd --create-home --home-dir "${home}" --user-group \
+        --groups wheel --comment 'Live User' "${user}"
+fi
+passwd --delete "${user}" >/dev/null
+printf '%s ALL=(ALL) NOPASSWD: ALL\n' "${user}" > /etc/sudoers.d/gelatinous-live
+chmod 0440 /etc/sudoers.d/gelatinous-live
+
+install -d -o "${user}" -g "${user}" "${home}/.config"
+install -o "${user}" -g "${user}" -m 0644 /dev/null "${home}/.config/cosmic-initial-setup-done"
+restorecon -RF "${home}" 2>/dev/null || true
+
+/usr/libexec/gelatinous-live-definitions
+
+install -d /etc/xdg/autostart /usr/local/share/applications
+cat > /etc/xdg/autostart/gelatinous-gnome-setup.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Install Gelatinous OS
+Exec=gnome-setup
+Icon=glos-logo
+OnlyShowIn=COSMIC;
+X-GNOME-Autostart-enabled=true
+EOF
+
+sed -e '/^Name\[/d' -e 's/^Name=.*/Name=Install Gelatinous OS/' \
+    -e 's/^Icon=.*/Icon=glos-logo/' \
+    -e '/^Comment/d' -e '/^Name=/a Comment=Install Gelatinous OS on this computer' \
+    /usr/share/gelatinous/gnome-setup/org.gnome.Setup.desktop \
+    > /usr/local/share/applications/org.gnome.Setup.desktop
+chmod 0644 /etc/xdg/autostart/gelatinous-gnome-setup.desktop /usr/local/share/applications/org.gnome.Setup.desktop
+
+if grep -qw gelatinous.live.debug /proc/cmdline; then
+    echo "${user}:live" | chpasswd
+    systemctl --no-block start sshd.service
+fi

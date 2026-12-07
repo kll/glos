@@ -1,0 +1,314 @@
+#!/usr/bin/bash
+# Finish a gnome-setup ADR-0001 block-copy installation onto TARGET.
+set -euo pipefail
+
+target="${1:?usage: gelatinous-sysinstall-post TARGET}"
+read -r -a cmdline </proc/cmdline
+grep -qw gelatinous.live /proc/cmdline || { echo "ERROR: not running from Gelatinous live media" >&2; exit 1; }
+LIVE_KARG=gelatinous.live
+LIVE_ENTRY=gelatinous-live
+
+exec > >(tee -a /run/gelatinous-install.log) 2>&1
+start=$(date +%s)
+printf '==> %s Gelatinous post-install for %s started\n' "$(date -Is)" "${target}"
+log() { printf '==> %s\n' "$*"; }
+fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+ESP_TYPE=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+[[ -b "${target}" ]] || fail "${target} is not a block device"
+target="$(realpath "${target}")"
+
+root_spec=""
+for arg in "${cmdline[@]}"; do
+    case "${arg}" in root=UUID=*) root_spec="${arg#root=UUID=}" ;; esac
+done
+[[ -n "${root_spec}" ]] || fail "no root=UUID= on the kernel command line"
+src_disk="$(lsblk -rnpo NAME,PKNAME,UUID | awk -v v="${root_spec}" -v t="${target}" '$3 == v && $2 != t { print $2; exit }')"
+[[ -n "${src_disk}" && "$(realpath "${src_disk}")" != "${target}" ]] || fail "${target} is the live medium, or the medium was not found"
+
+udevadm settle
+esp="" boot="" root_part="" luks=0
+while read -r part; do
+    ptype="$(lsblk -rno PARTTYPE "${part}" | tr '[:upper:]' '[:lower:]')"
+    fstype="$(blkid -p -s TYPE -o value "${part}" || true)"
+    if [[ "${ptype}" == "${ESP_TYPE}" ]]; then
+        esp="${part}"
+    elif [[ "${fstype}" == crypto_LUKS ]]; then
+        root_part="${part}"
+        luks=1
+    elif [[ "${fstype}" == btrfs ]]; then
+        root_part="${part}"
+    elif [[ "${fstype}" == ext4 ]]; then
+        boot="${part}"
+    fi
+done < <(lsblk -rnpo NAME,TYPE "${target}" | awk '$2 == "part" { print $1 }')
+[[ -n "${esp}" && -n "${root_part}" ]] || fail "expected an ESP and a LUKS2 or btrfs root on ${target} (esp=${esp:-none} root=${root_part:-none})"
+log "Target ESP=${esp} boot=${boot:-none} root=${root_part} (medium ${src_disk})"
+
+work="$(mktemp -d /run/gelatinous-install.XXXXXX)"
+mapper="gelatinous-install-root-$$"
+cleanup() {
+    set +e
+    for m in "${work}"/mnt/*; do
+        mountpoint -q "$m" && umount -R "$m"
+    done
+    if [[ -e "/dev/mapper/${mapper}" ]]; then
+        cryptsetup close "${mapper}"
+    fi
+    rm -rf "${work}"
+}
+trap cleanup EXIT
+mkdir -p "${work}/mnt/root" "${work}/mnt/boot" "${work}/mnt/efi"
+
+if [[ "${luks}" == 1 ]]; then
+    luks_uuid="$(cryptsetup luksUUID "${root_part}")"
+    python3 - "${root_part}" "${mapper}" <<'PY'
+import ctypes, sys
+
+lib = ctypes.CDLL("libcryptsetup.so.12")
+lib.crypt_init.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_char_p]
+lib.crypt_load.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+lib.crypt_activate_by_passphrase.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_char_p,
+    ctypes.c_int,
+    ctypes.c_char_p,
+    ctypes.c_size_t,
+    ctypes.c_uint32,
+]
+lib.crypt_free.argtypes = [ctypes.c_void_p]
+
+cd = ctypes.c_void_p()
+if lib.crypt_init(ctypes.byref(cd), sys.argv[1].encode()) < 0:
+    sys.exit(f"crypt_init({sys.argv[1]}) failed")
+try:
+    if lib.crypt_load(cd, b"LUKS2", None) < 0:
+        sys.exit(f"{sys.argv[1]} is not LUKS2")
+    r = lib.crypt_activate_by_passphrase(cd, sys.argv[2].encode(), -1, b"", 0, 0)
+    if r < 0:
+        sys.exit(f"empty passphrase failed to unlock {sys.argv[1]} ({r})")
+finally:
+    lib.crypt_free(cd)
+PY
+    root_dev="/dev/mapper/${mapper}"
+    tpm2=0
+    luks_dump="$(cryptsetup luksDump "${root_part}" 2>&1)"
+    if grep -q 'systemd-tpm2' <<<"${luks_dump}"; then
+        tpm2=1
+    fi
+    log "root is LUKS2 ${luks_uuid} (TPM2 token: ${tpm2})"
+else
+    root_dev="${root_part}"
+    log "root is unencrypted (btrfs)"
+fi
+
+declare -A uuid_map
+new_fs_uuid() {
+    local dev="$1" fstype old new=""
+    fstype="$(blkid -p -s TYPE -o value "${dev}")"
+    old="$(blkid -p -s UUID -o value "${dev}")"
+    case "${fstype}" in
+        vfat)
+            new="$(python3 - "${dev}" <<'PY'
+import os, struct, sys
+
+dev = sys.argv[1]
+while True:
+    serial = struct.unpack("<I", os.urandom(4))[0]
+    if serial != 0:
+        break
+with open(dev, "r+b") as f:
+    bs = bytearray(f.read(512))
+    fat32 = bs[82:90] == b"FAT32   "
+    off = 0x43 if fat32 else 0x27
+    bs[off:off + 4] = struct.pack("<I", serial)
+    f.seek(0)
+    f.write(bs)
+    if fat32:
+        bytes_per_sector = struct.unpack("<H", bs[11:13])[0]
+        backup = struct.unpack("<H", bs[50:52])[0]
+        if backup:
+            f.seek(backup * bytes_per_sector + off)
+            f.write(struct.pack("<I", serial))
+print("%04X-%04X" % (serial >> 16, serial & 0xFFFF))
+PY
+)" ;;
+        ext4)
+            e2fsck -fy "${dev}" >/dev/null || [[ $? -le 1 ]] || fail "e2fsck failed on ${dev}"
+            tune2fs -U random "${dev}" >/dev/null ;;
+        btrfs)
+            btrfstune -f -u "${dev}" >/dev/null ;;
+        *) fail "unsupported filesystem ${fstype:-unknown} on ${dev}" ;;
+    esac
+    udevadm settle
+    [[ -n "${new}" ]] || new="$(blkid -p -s UUID -o value "${dev}")"
+    [[ -n "${old}" && -n "${new}" && "${old}" != "${new}" ]] || fail "UUID change on ${dev} did not take (${old} -> ${new})"
+    uuid_map["${old}"]="${new}"
+    log "${dev} (${fstype}): ${old} -> ${new}"
+}
+
+new_fs_uuid "${esp}"
+if [[ -n "${boot}" ]]; then
+    new_fs_uuid "${boot}"
+fi
+new_fs_uuid "${root_dev}"
+
+mount "${root_dev}" "${work}/mnt/root"
+bootdir="${work}/mnt/root/boot"
+if [[ -n "${boot}" ]]; then
+    mount "${boot}" "${work}/mnt/boot"
+    bootdir="${work}/mnt/boot"
+fi
+mount "${esp}" "${work}/mnt/efi"
+
+deployments=()
+for d in "${work}"/mnt/root/ostree/deploy/*/deploy/* "${work}"/mnt/root/state/deploy/*; do
+    if [[ -d "$d/etc" ]]; then
+        deployments+=("$d")
+    fi
+done
+[[ ${#deployments[@]} -ge 1 ]] || fail "no ostree or composefs deployment on the copied root"
+log "deployments: ${deployments[*]#"${work}"/mnt/root/}"
+for d in "${deployments[@]}"; do
+    mid="$(cat "$d/etc/machine-id" 2>/dev/null || true)"
+    [[ -z "${mid}" || "${mid}" == uninitialized ]] || fail "medium carries a machine-id (${mid}); not pristine"
+done
+
+entry_dir="${bootdir}/loader/entries"
+shopt -s nullglob
+files=("${entry_dir}"/*.conf "${bootdir}"/grub2/*.cfg "${work}"/mnt/efi/EFI/*/*.cfg)
+for d in "${deployments[@]}"; do
+    if [[ -f "$d/etc/fstab" ]]; then
+        files+=("$d/etc/fstab")
+    fi
+done
+shopt -u nullglob
+for old in "${!uuid_map[@]}"; do
+    for f in "${files[@]}"; do
+        if grep -qF -- "${old}" "$f"; then
+            sed -i "s/${old}/${uuid_map[${old}]}/g" "$f"
+            log "rewrote ${old} in ${f#"${work}"/mnt/}"
+        fi
+    done
+done
+
+rm -f "${entry_dir}/${LIVE_ENTRY}.conf"
+if [[ -f "${bootdir}/grub2/grubenv" ]]; then
+    python3 - "${bootdir}/grub2/grubenv" "${LIVE_ENTRY}" <<'PY'
+import sys
+path, live = sys.argv[1], sys.argv[2]
+with open(path, "r", encoding="utf-8") as f:
+    lines = [l for l in f.read().split("\n") if l and not l.startswith("#")]
+keep = [l for l in lines if l != f"saved_entry={live}"]
+body = "# GRUB Environment Block\n" + "".join(l + "\n" for l in keep)
+with open(path, "w", encoding="utf-8") as f:
+    f.write(body + "#" * (1024 - len(body)))
+PY
+fi
+if grep -rqw "${LIVE_KARG}" "${entry_dir}/" 2>/dev/null; then
+    fail "a boot entry still carries ${LIVE_KARG}"
+fi
+
+if [[ "${luks}" == 1 ]]; then
+    options="discard"
+    if [[ "${tpm2}" == 1 ]]; then
+        options="tpm2-device=auto,discard"
+    fi
+    for entry in "${entry_dir}"/*.conf; do
+        [[ -f "${entry}" ]] || continue
+        sed -i "/^options /{/rd.luks.uuid=${luks_uuid}/!s/\$/ rd.luks.uuid=${luks_uuid} rd.luks.options=${luks_uuid}=${options}/}" "${entry}"
+        log "boot entry ${entry##*/}: $(sed -n 's/^options //p' "${entry}")"
+    done
+    for d in "${deployments[@]}"; do
+        printf 'luks-%s UUID=%s none %s\n' "${luks_uuid}" "${luks_uuid}" "${options}" > "$d/etc/crypttab"
+        if [[ -f "$d/etc/fstab" ]]; then
+            chcon --reference="$d/etc/fstab" "$d/etc/crypttab" 2>/dev/null || true
+        else
+            chcon -t etc_t "$d/etc/crypttab" 2>/dev/null || true
+        fi
+    done
+fi
+
+btrfs filesystem resize max "${work}/mnt/root" >/dev/null
+log "root filesystem grown: $(df -h --output=size "${work}/mnt/root" | tail -1 | tr -d ' ')"
+
+provision_target_locale() {
+    local d="$1"
+    local fc_file="${d}/etc/selinux/targeted/contexts/files/file_contexts"
+    [[ -f "${fc_file}" ]] || fc_file="/etc/selinux/targeted/contexts/files/file_contexts"
+
+    local etc_relabel=()
+    local live_file
+    for live_file in /etc/locale.conf /etc/vconsole.conf; do
+        if [[ -f "${live_file}" ]]; then
+            install -D -m 0644 "${live_file}" "${d}${live_file}"
+            etc_relabel+=("${d}${live_file}")
+        fi
+    done
+    if [[ -f /etc/X11/xorg.conf.d/00-keyboard.conf ]]; then
+        mkdir -p "${d}/etc/X11/xorg.conf.d"
+        install -m 0644 /etc/X11/xorg.conf.d/00-keyboard.conf "${d}/etc/X11/xorg.conf.d/00-keyboard.conf"
+        etc_relabel+=("${d}/etc/X11")
+    fi
+
+    if [[ -f "${fc_file}" && "${#etc_relabel[@]}" -gt 0 ]]; then
+        local existing_etc=() p
+        for p in "${etc_relabel[@]}"; do
+            [[ -e "$p" || -L "$p" ]] && existing_etc+=("$p")
+        done
+        if [[ "${#existing_etc[@]}" -gt 0 ]]; then
+            setfiles -F -r "${d}" "${fc_file}" "${existing_etc[@]}" >/dev/null
+        fi
+    fi
+}
+
+for d in "${deployments[@]}"; do
+    provision_target_locale "$d"
+    if [[ "${luks}" == 1 && "${tpm2}" == 1 && -f /run/gelatinous-live/ventoy ]]; then
+        install -D -m 0644 /dev/null "${d}/etc/gelatinous/tpm2-reenroll-pcr7"
+        fc_file="${d}/etc/selinux/targeted/contexts/files/file_contexts"
+        [[ -f "${fc_file}" ]] || fc_file="/etc/selinux/targeted/contexts/files/file_contexts"
+        if [[ -f "${fc_file}" ]]; then
+            setfiles -F -r "${d}" "${fc_file}" "${d}/etc/gelatinous" >/dev/null
+        else
+            chcon -R -t etc_t "${d}/etc/gelatinous" 2>/dev/null || true
+        fi
+        log "staged /etc/gelatinous/tpm2-reenroll-pcr7 for first-boot PCR 7 re-enrollment"
+    fi
+done
+
+loader=""
+for candidate in "${work}"/mnt/efi/EFI/*/shimx64.efi; do
+    [[ "${candidate}" == */EFI/BOOT/* ]] && continue
+    if [[ -f "${candidate}" ]]; then
+        loader="${candidate#"${work}"/mnt/efi}"
+        break
+    fi
+done
+# Restore shim's fallback binary on the installed ESP (omitted from the live
+# medium's removable ESP to prevent stray NVRAM writes) so the target ESP
+# matches bootupd-state.json and first-boot bootloader-update.service is a no-op.
+for fbx in /usr/lib/efi/shim/*/EFI/BOOT/fbx64.efi; do
+    if [[ -f "${fbx}" ]]; then
+        install -d "${work}/mnt/efi/EFI/BOOT"
+        install -m 0644 "${fbx}" "${work}/mnt/efi/EFI/BOOT/fbx64.efi"
+        log "restored /EFI/BOOT/fbx64.efi on target ESP"
+        break
+    fi
+done
+sync
+umount -R "${work}/mnt/efi"
+if [[ -n "${boot}" ]]; then
+    umount -R "${work}/mnt/boot"
+fi
+umount -R "${work}/mnt/root"
+if [[ "${luks}" == 1 ]]; then
+    cryptsetup close "${mapper}"
+fi
+
+if [[ -n "${loader}" && -d /sys/firmware/efi/efivars ]]; then
+    efibootmgr --create --disk "${target}" --part "$(lsblk -rno PARTN "${esp}")" --label "Gelatinous OS" \
+        --loader "$(tr / '\\' <<<"${loader}")" >/dev/null
+    log "firmware boot entry: Gelatinous OS -> ${loader}"
+fi
+log "Gelatinous post-install for ${target} finished in $(( $(date +%s) - start ))s"
