@@ -6,7 +6,7 @@ See [docs/design.md](docs/design.md) for architecture, target image flavors (`wo
 
 ## Current Status — Milestone 3B
 
-- **Base OS & CI (`work`):** Automated GitLab CI builds `work` (`registry.gitlab.com/gelatinous/os/work`), runs static checks, SAST, Secret Detection, `bootc container lint --fatal-warnings`, and [scripts/test-image-contract.sh](scripts/test-image-contract.sh), and signs/verifies digests keylessly with Sigstore OIDC/Cosign. The base OS includes `cryptsetup`, `tpm2-tools`, `plymouth`, `tpm2-tss` dracut support, `fastfetch` + `kll/glos` branding (`glos-logo`, Plymouth `watermark.png`, default Gelatinous avatar), native `google-chrome-stable` pinned on the COSMIC dock, host `.local` mDNS (`resolved` + NetworkManager), Wi-Fi plumbing (`NetworkManager-wifi`, `wpa_supplicant`, `wireless-regdb`), dynamic `greetd` routing (`gelatinous-greetd-config`), first-boot `cosmic-initial-setup` OEM onboarding + `gelatinous-oem-handoff.{path,service}`, and `gelatinous-tpm2-reenroll.service` for automatic Ventoy PCR 0 → PCR 7 TPM2 upgrades.
+- **Base OS & CI (`work`):** Automated GitLab CI builds `work` (`registry.gitlab.com/gelatinous/os/work`), runs static checks, SAST, Secret Detection, `bootc container lint --fatal-warnings`, and [scripts/test-image-contract.sh](scripts/test-image-contract.sh), and signs/verifies digests keylessly with Sigstore OIDC/Cosign. The base OS includes `cryptsetup`, `tpm2-tools`, `plymouth`, `tpm2-tss` dracut support, `fastfetch` + `kll/glos` branding (`glos-logo`, Plymouth `watermark.png`, default Gelatinous avatar), native `google-chrome-stable` pinned on the COSMIC dock, host `.local` mDNS (`resolved` + NetworkManager), Wi-Fi plumbing (`NetworkManager-wifi`, `wpa_supplicant`, `wireless-regdb`), dynamic `greetd` routing (`gelatinous-greetd-config` via `/run/greetd/cosmic-greeter-runtime.toml`), first-boot `cosmic-initial-setup` OEM onboarding + `gelatinous-oem-handoff.{path,service}`, `gelatinous-luks-guard.service` (first-boot empty-passphrase LUKS2 guard), and `gelatinous-tpm2-reenroll.service` for automatic Ventoy PCR 0 → PCR 7 TPM2 upgrades when UEFI Secure Boot is active.
 - **ADR-0001 Live Install Media & Ventoy UEFI Hybrid ISO (`iso/raw/`):** Layered installer image ([iso/raw/Containerfile](iso/raw/Containerfile)) packaging `hanthor/systemd` (`systemd-sysinstall`/`systemd-repart`/`systemd-cryptenroll`), `hanthor/gnome-setup`, and signed `gcdx64.efi` (`grub2-efi-x64-cdboot`) on COSMIC Wayland (`liveuser` autologin), plus a rootless KVM raw medium builder ([iso/raw/build-raw-image.sh](iso/raw/build-raw-image.sh)) and Ventoy-compatible UEFI hybrid ISO9660 builder ([iso/raw/build-iso.sh](iso/raw/build-iso.sh)) packing `LiveOS/squashfs.img` with Ventoy `pre-pivot` SELinux preservation, TPM2 PCR 7 (or Ventoy PCR 0 → PCR 7) + recovery-key LUKS2 encryption, or optional unencrypted copy.
 - **Automated E2E & Hardware Validation:** [scripts/verify-installer-e2e.sh](scripts/verify-installer-e2e.sh) tests live medium boot (raw disk, UEFI CD-ROM ISO, and direct-`dd` USB ISO), `SysInstall`/`CryptEnroll`, `SECURE_BOOT=1`, `swtpm` TPM2 unlock, `cosmic-initial-setup` OEM → `cosmic-greeter` → desktop transition, and TPM-less Plymouth recovery-key unlock, alongside real Ventoy `1.1.19` QEMU verification and bare-metal testing via [docs/hardware-validation.md](docs/hardware-validation.md).
 - **Deferred from CI (`gaming` / `gaming-nvidia`):** Upstream `v7.3.6-ogc4` (`OpenGamingCollective/linux`) still lacks the btrfs `fs-verity` partial-folio fix (`dcf8811f63af`), so gaming flavors remain local-only (`just build-kernel-cache`, `just build gaming`, `just build gaming-nvidia`).
@@ -52,10 +52,13 @@ Builds the base OS image, layered installer image, and Ventoy-compatible UEFI hy
 
 ```bash
 just iso                # work flavor (default) -> output/iso/gelatinous-work-installer.iso
-# For gaming / gaming-nvidia, run `just build-kernel-cache` once first, then:
-# just iso gaming
-# just iso gaming-nvidia
+# For gaming / gaming-nvidia, run `just build-kernel-cache` once first, then pass a target
+# registry ref (or opt into offline/local-only testing, since CI does not publish gaming yet):
+# ALLOW_UNPUBLISHED_TARGET=1 just iso gaming
+# ALLOW_UNPUBLISHED_TARGET=1 just iso gaming-nvidia
 ```
+
+*(Freshly installed systems carry the installer layer until their first `bootc upgrade` / `uupd` switches to `TARGET_IMGREF`, defaulting to `registry.gitlab.com/gelatinous/os/work:latest`.)*
 
 Or without `just`:
 
@@ -77,7 +80,7 @@ See [docs/hardware-validation.md](docs/hardware-validation.md) for bare-metal fi
 
 ## One-Time GitLab & Renovate Setup
 
-1. **Daily pipeline schedule:** In GitLab UI (*Build → Pipeline schedules → New schedule*), schedule a daily pipeline on `main` (e.g., `0 7 * * *` UTC, after Renovate's `before 6am` UTC window) so `work:latest` rebuilds daily with current Fedora 44 RPMs.
+1. **Daily pipeline schedule:** In GitLab UI (*Build → Pipeline schedules → New schedule*), schedule a daily pipeline on `main` (e.g., `0 7 * * *` UTC, after Renovate's `before 6am` UTC window) so `work:latest` rebuilds daily with current Fedora 44 RPMs (this is also the security-update path for host-installed `google-chrome-stable`, delivered to systems via `uupd`).
 2. **Mend Renovate app:** Enable `gelatinous/os` in the Mend Developer Platform (`developer.mend.io`) for GitLab.com, with merge permission on `main` for auto-merging green updates.
 3. **Merge request check:** Under *Settings → Merge requests*, enable **Pipelines must succeed** so Renovate's `platformAutomerge` only merges after `lint-static`, SAST, Secret Detection, and `build-work` pass.
 4. **Registry cleanup (optional):** Under *Settings → Packages and registries → Container registry*, enable a cleanup policy to expire old `sha-*` / dated tags while keeping `latest` and recent releases.

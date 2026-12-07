@@ -1,0 +1,102 @@
+#!/usr/bin/bash
+# Fail closed on first/installed boot if an encrypted root LUKS2 volume still has
+# a keyslot unlockable with an empty passphrase (e.g., interrupted gnome-setup).
+set -euo pipefail
+
+has_karg() {
+    local target="$1" arg
+    local -a cmdline=()
+    read -r -a cmdline </proc/cmdline
+    for arg in "${cmdline[@]}"; do
+        [[ "${arg}" == "${target}" ]] && return 0
+    done
+    return 1
+}
+
+if has_karg gelatinous.live; then
+    exit 0
+fi
+
+src="$(findmnt -nvo SOURCE /sysroot 2>/dev/null || true)"
+src="${src%%\[*}"
+if [[ "${src}" != /dev/mapper/luks-* ]]; then
+    exit 0
+fi
+
+mapper_name="${src#/dev/mapper/}"
+luks_dev="$(cryptsetup status "${mapper_name}" 2>/dev/null | awk '/^[[:space:]]*device:/ {print $2; exit}' || true)"
+[[ -n "${luks_dev}" && -b "${luks_dev}" ]] || {
+    echo "ERROR: gelatinous-luks-guard: cannot resolve LUKS device for ${mapper_name}" >&2
+    exit 1
+}
+
+meta_json="$(cryptsetup luksDump --dump-json-metadata "${luks_dev}")"
+empty_slots="$(python3 - "${luks_dev}" "${meta_json}" <<'PY'
+import ctypes
+import json
+import sys
+
+luks_dev = sys.argv[1]
+meta = json.loads(sys.argv[2])
+
+bound_slots = set()
+for tok in (meta.get("tokens") or {}).values():
+    if tok.get("type") in ("systemd-tpm2", "systemd-recovery"):
+        for slot in tok.get("keyslots") or []:
+            bound_slots.add(str(slot))
+
+candidate_slots = sorted(
+    (str(s) for s in (meta.get("keyslots") or {}).keys() if str(s) not in bound_slots),
+    key=lambda s: (int(s) if s.isdigit() else 999, s),
+)
+if not candidate_slots:
+    sys.exit(0)
+
+lib = ctypes.CDLL("libcryptsetup.so.12")
+lib.crypt_init.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_char_p]
+lib.crypt_load.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+lib.crypt_activate_by_passphrase.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_char_p,
+    ctypes.c_int,
+    ctypes.c_char_p,
+    ctypes.c_size_t,
+    ctypes.c_uint32,
+]
+lib.crypt_free.argtypes = [ctypes.c_void_p]
+
+cd = ctypes.c_void_p()
+if lib.crypt_init(ctypes.byref(cd), luks_dev.encode()) < 0:
+    sys.exit(f"ERROR: crypt_init({luks_dev}) failed")
+try:
+    if lib.crypt_load(cd, b"LUKS2", None) < 0:
+        sys.exit(f"ERROR: crypt_load({luks_dev}) failed")
+    empty = []
+    for slot in candidate_slots:
+        if not slot.isdigit():
+            continue
+        # Use libcryptsetup with b"" because `cryptsetup open --test-passphrase`
+        # rejects 0-byte stdin when testing an empty passphrase keyslot.
+        if lib.crypt_activate_by_passphrase(cd, None, int(slot), b"", 0, 0) >= 0:
+            empty.append(slot)
+finally:
+    lib.crypt_free(cd)
+
+print(",".join(empty))
+PY
+)"
+
+if [[ -n "${empty_slots}" ]]; then
+    : > /run/gelatinous-luks-empty-slot
+    cat >&2 <<EOF
+ERROR: gelatinous-luks-guard: ${luks_dev} has empty-passphrase LUKS2 keyslot(s): ${empty_slots}.
+This indicates the installer's recovery-key setup step did not finish before reboot.
+Remediation from a root/recovery shell:
+  1. Enroll a recovery key:   systemd-cryptenroll --recovery-key ${luks_dev}
+  2. Wipe the empty keyslot:  systemd-cryptenroll --wipe-slot=${empty_slots} ${luks_dev}
+Or reinstall Gelatinous OS and complete the "Back Up Recovery Key" step before rebooting.
+EOF
+    exit 1
+fi
+
+rm -f /run/gelatinous-luks-empty-slot

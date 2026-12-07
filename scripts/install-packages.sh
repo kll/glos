@@ -100,11 +100,16 @@ if [[ ${#missing[@]} -gt 0 ]]; then
     exit 1
 fi
 
+# Relocating Chrome outside RPM-recorded /opt/google causes expected `rpm -V
+# google-chrome-stable` drift and labels chrome-sandbox as lib_t (0 AVCs in E2E).
 if [[ -d /var/opt/google ]]; then
     install -d /usr/lib/opt
     mv /var/opt/google /usr/lib/opt/google
     ln -sfn /usr/lib/opt/google/chrome/google-chrome /usr/bin/google-chrome-stable
-    rm -rf /var/opt /etc/cron.daily/google-chrome /etc/default/google-chrome
+    rm -f /etc/cron.daily/google-chrome /etc/default/google-chrome
+    rmdir /var/opt
+elif [[ -d /var/opt ]]; then
+    rmdir /var/opt
 fi
 
 present_forbidden=()

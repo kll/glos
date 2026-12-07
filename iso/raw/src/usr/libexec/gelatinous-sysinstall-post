@@ -2,9 +2,19 @@
 # Finish a gnome-setup ADR-0001 block-copy installation onto TARGET.
 set -euo pipefail
 
+has_karg() {
+    local target="$1" arg
+    local -a cmdline=()
+    read -r -a cmdline </proc/cmdline
+    for arg in "${cmdline[@]}"; do
+        [[ "${arg}" == "${target}" ]] && return 0
+    done
+    return 1
+}
+
 target="${1:?usage: gelatinous-sysinstall-post TARGET}"
 read -r -a cmdline </proc/cmdline
-grep -qw gelatinous.live /proc/cmdline || { echo "ERROR: not running from Gelatinous live media" >&2; exit 1; }
+has_karg gelatinous.live || { echo "ERROR: not running from Gelatinous live media" >&2; exit 1; }
 LIVE_KARG=gelatinous.live
 LIVE_ENTRY=gelatinous-live
 
@@ -201,11 +211,14 @@ with open(path, "r", encoding="utf-8") as f:
     lines = [l for l in f.read().split("\n") if l and not l.startswith("#")]
 keep = [l for l in lines if l != f"saved_entry={live}"]
 body = "# GRUB Environment Block\n" + "".join(l + "\n" for l in keep)
-with open(path, "w", encoding="utf-8") as f:
-    f.write(body + "#" * (1024 - len(body)))
+body_bytes = body.encode("utf-8")
+if len(body_bytes) > 1024:
+    sys.exit(f"ERROR: grubenv content exceeds 1024 bytes ({len(body_bytes)})")
+with open(path, "wb") as f:
+    f.write(body_bytes + b"#" * (1024 - len(body_bytes)))
 PY
 fi
-if grep -rqw "${LIVE_KARG}" "${entry_dir}/" 2>/dev/null; then
+if grep -rqE '(^|[[:space:]])gelatinous\.live([[:space:]]|=|$)' "${entry_dir}/" 2>/dev/null; then
     fail "a boot entry still carries ${LIVE_KARG}"
 fi
 
@@ -307,6 +320,11 @@ if [[ "${luks}" == 1 ]]; then
 fi
 
 if [[ -n "${loader}" && -d /sys/firmware/efi/efivars ]]; then
+    while IFS= read -r bootnum; do
+        [[ -n "${bootnum}" ]] || continue
+        efibootmgr --delete-bootnum --bootnum "${bootnum}" >/dev/null || true
+        log "removed existing firmware boot entry Boot${bootnum} (Gelatinous OS)"
+    done < <(efibootmgr 2>/dev/null | sed -nE 's/^Boot([0-9A-Fa-f]{4})\*?[[:space:]]+Gelatinous OS([[:space:]]|$).*/\1/p')
     efibootmgr --create --disk "${target}" --part "$(lsblk -rno PARTN "${esp}")" --label "Gelatinous OS" \
         --loader "$(tr / '\\' <<<"${loader}")" >/dev/null
     log "firmware boot entry: Gelatinous OS -> ${loader}"

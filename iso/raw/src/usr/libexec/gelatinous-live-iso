@@ -17,7 +17,7 @@ if [[ -z "${iso_label}" ]]; then
     exit 0
 fi
 
-modprobe -q iso9660 || true
+modprobe -q isofs || true
 modprobe -q squashfs || true
 modprobe -q loop || true
 

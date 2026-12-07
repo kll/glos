@@ -11,7 +11,11 @@ Build the desired flavor locally (or start directly from the CI-published `work`
 ```bash
 # With `just` (one command):
 just iso-from-registry   # fastest: wraps registry.gitlab.com/gelatinous/os/work:latest
-just iso                 # or build from local source (`just iso gaming`, `just iso gaming-nvidia`)
+just iso                 # or build from local source
+
+# Local gaming / gaming-nvidia ISOs are not published by CI yet; pass an explicit
+# target registry ref or opt into offline testing with ALLOW_UNPUBLISHED_TARGET=1:
+ALLOW_UNPUBLISHED_TARGET=1 just iso gaming
 
 # Explicit commands without `just` (example: work flavor from local source):
 ./scripts/build-image.sh work
@@ -19,9 +23,11 @@ just iso                 # or build from local source (`just iso gaming`, `just 
 ./iso/raw/build-iso.sh localhost/gelatinous-work-installer:dev output/iso/gelatinous-work-installer.iso
 ```
 
+*(Note: Freshly installed ADR-0001 systems carry the installer layer (`gnome-setup`, GTK4 runtime libs, `systemd-sysinstall`) until the first `bootc upgrade` / `uupd` switches them cleanly to `TARGET_IMGREF`.)*
+
 ### Option A — Copy to a Ventoy USB Drive (Recommended)
 
-Copy `output/iso/gelatinous-<flavor>-installer.iso` onto your Ventoy USB partition (`rsync -h --progress ... /run/media/$USER/Ventoy/` or `cp`, then `sync`) and select **Boot in normal mode** in Ventoy (verified on `1.1.19`). Current `work` production ISO (`4,278,794,240` bytes) SHA-256: `145a18481fde8aeedd0c405e2c9438595d498c27482447b290349ab157746bd0`.
+Copy `output/iso/gelatinous-<flavor>-installer.iso` onto your Ventoy USB partition (`rsync -h --progress ... /run/media/$USER/Ventoy/` or `cp`, then `sync`) and select **Boot in normal mode** in Ventoy (verified on `1.1.19`; `build-iso.sh` prints the exact byte count and SHA-256 of each build).
 
 On Ventoy boots, `gelatinous-live-iso` removes Ventoy's dracut `pre-pivot` hooks before `switch_root` so `/etc` keeps its SELinux `etc_t` label (avoiding `tmpfs_t` denials during `gelatinous-live-setup`). When booting under UEFI Secure Boot via Ventoy, Ventoy's MOK also alters live PCR 7: the installer automatically detects Ventoy, enrolls a temporary PCR 0 TPM2 unlock token during installation, and upgrades it to bare-metal PCR 7 on first reboot via `gelatinous-tpm2-reenroll.service`. *(Wait for `Finished gelatinous-tpm2-reenroll.service` automatically in the background; no manual step needed.)*
 
@@ -44,7 +50,7 @@ sync
 2. **Live boot & installation (`gnome-setup`):** Boot the `.iso` (via Ventoy or UEFI USB). Select `Gelatinous OS Live (try or install)`, confirm it boots into COSMIC Wayland (`liveuser`) with Google Chrome on the dock, working Wi-Fi, `.local` mDNS, and autostarts **gnome-setup**:
    - Step through **Welcome** (Language), **Keyboard Layout**, **Prerelease Warning / EULA**, and click **Install Now** on **Welcome Gelatinous OS** (`glos-logo` slime mascot). *(You can click **Try Gelatinous OS** or launch **Google Chrome** from the dock in live mode to test Wi-Fi, browsing, and `.local` mDNS first.)*
 3. **Install modes:**
-   - **Encrypted + TPM 2.0 (default):** Leave *Encrypt Disk* enabled, select the target NVMe/SATA disk (`gelatinous-sysinstall-post` persists `/etc/localtime`, locale, keymap, unique filesystem UUIDs, and `/EFI/BOOT/fbx64.efi`), and record/save the recovery key & QR code on **Back Up Recovery Key**, then click **Reboot**.
+   - **Encrypted + TPM 2.0 (default when UEFI Secure Boot is enabled):** Leave *Encrypt Disk* enabled, select the target NVMe/SATA disk (`gelatinous-sysinstall-post` persists `/etc/localtime`, locale, keymap, unique filesystem UUIDs, and `/EFI/BOOT/fbx64.efi`), and record/save the recovery key & QR code on **Back Up Recovery Key**, then click **Reboot**. *(Note: Automatic PCR 7 TPM2 unlock is only enabled when UEFI Secure Boot is active; with Secure Boot disabled—such as `gaming` / `gaming-nvidia`—the installer prompts for a user disk passphrase plus recovery key instead. On first boot, `gelatinous-luks-guard.service` verifies no empty-passphrase keyslot was left behind by an interrupted setup.)*
    - **Unencrypted (optional pass):** Toggle *Encrypt Disk* off and confirm the target boots without `/etc/crypttab` or `rd.luks.uuid`.
 
 ## 3. First Boot (`cosmic-initial-setup` OEM), TPM2 Unlock, & Login

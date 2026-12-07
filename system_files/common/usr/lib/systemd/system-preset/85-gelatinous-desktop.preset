@@ -5,6 +5,7 @@
 enable cosmic-greeter.service
 enable cosmic-greeter-daemon.service
 enable gelatinous-oem-handoff.path
+enable gelatinous-luks-guard.service
 enable gelatinous-tpm2-reenroll.service
 disable greetd.service
 

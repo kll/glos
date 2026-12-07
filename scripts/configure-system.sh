@@ -35,6 +35,7 @@ required_enabled=(
     cosmic-greeter.service
     cosmic-greeter-daemon.service
     gelatinous-oem-handoff.path
+    gelatinous-luks-guard.service
     gelatinous-tpm2-reenroll.service
     accounts-daemon.service
     power-profiles-daemon.service
@@ -90,9 +91,9 @@ for unit in bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service; d
 done
 rpm -V bootc
 
-# Ensure greetd runtime, OEM handoff, and TPM2 re-enroll helper scripts are executable and provision
+# Ensure greetd runtime, LUKS guard, OEM handoff, and TPM2 re-enroll helper scripts are executable and provision
 # system users (including cosmic-initial-setup) before bootc container lint.
-chmod 0755 /usr/libexec/gelatinous-greetd-config /usr/libexec/gelatinous-oem-handoff /usr/libexec/gelatinous-tpm2-reenroll
+chmod 0755 /usr/libexec/gelatinous-greetd-config /usr/libexec/gelatinous-luks-guard /usr/libexec/gelatinous-oem-handoff /usr/libexec/gelatinous-tpm2-reenroll
 systemd-sysusers
 
 initial_setup_uid="$(id -u cosmic-initial-setup)"

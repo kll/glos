@@ -84,7 +84,9 @@ RUN set -euo pipefail; \
 FROM ${SOURCE_IMAGE}
 
 # Install only the GTK4/libadwaita runtime libraries needed by gnome-setup inside the
-# live installer layer, keeping the published OS image free of GTK4 runtime libs.
+# live installer layer, keeping the published OS image free of GTK4 runtime libs
+# (freshly installed ADR-0001 targets carry this installer layer until their first
+# bootc upgrade / uupd switches them back to TARGET_IMGREF).
 RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
     --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
     --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
@@ -156,7 +158,12 @@ RUN set -euxo pipefail; \
         usr/lib/systemd/system/bootc-root-setup.service.d/10-gelatinous-live.conf \
         usr/lib/systemd/system/bootc-root-setup.service \
         usr/lib/bootc/initramfs-setup \
-        usr/lib64/cryptsetup/libcryptsetup-token-systemd-tpm2.so; do \
+        usr/lib64/cryptsetup/libcryptsetup-token-systemd-tpm2.so \
+        usr/bin/losetup \
+        usr/bin/blkid \
+        usr/bin/dmsetup \
+        usr/bin/udevadm \
+        usr/bin/modprobe; do \
         grep -Eq " ${f}( -> |\$)" <<<"${listing}" || { echo "ERROR: initramfs missing ${f}" >&2; exit 1; }; \
     done; \
     grep -Eq 'kernel/drivers/block/loop\.ko' <<<"${listing}"; \

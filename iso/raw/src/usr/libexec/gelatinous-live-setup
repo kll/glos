@@ -2,6 +2,16 @@
 # Prepare the ephemeral RAM-overlay live session when booted with `gelatinous.live`.
 set -euo pipefail
 
+has_karg() {
+    local target="$1" arg
+    local -a cmdline=()
+    read -r -a cmdline </proc/cmdline
+    for arg in "${cmdline[@]}"; do
+        [[ "${arg}" == "${target}" ]] && return 0
+    done
+    return 1
+}
+
 user=liveuser
 home="/var/home/${user}"
 
@@ -40,7 +50,7 @@ sed -e '/^Name\[/d' -e 's/^Name=.*/Name=Install Gelatinous OS/' \
     > /usr/local/share/applications/org.gnome.Setup.desktop
 chmod 0644 /etc/xdg/autostart/gelatinous-gnome-setup.desktop /usr/local/share/applications/org.gnome.Setup.desktop
 
-if grep -qw gelatinous.live.debug /proc/cmdline; then
+if has_karg gelatinous.live.debug; then
     echo "${user}:live" | chpasswd
     systemctl --no-block start sshd.service
 fi

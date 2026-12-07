@@ -1,8 +1,8 @@
 #!/usr/bin/bash
 # Write the systemd-repart definitions gnome-setup passes to systemd-sysinstall:
 # mirror the medium's GPT partitions with CopyBlocks=, encrypting root into LUKS2
-# (TPM2 PCR 7 + key-file when a TPM 2.0 is present, else key-file) or plain btrfs
-# when the user disables "Encrypt Disk".
+# (TPM2 PCR 7 + key-file when TPM 2.0 and UEFI Secure Boot are active, else
+# key-file) or plain btrfs when the user disables "Encrypt Disk".
 set -euo pipefail
 
 out=/run/gelatinous-live/repart.d
@@ -22,9 +22,30 @@ pk="${pk#/dev/}"
 [[ -n "${pk}" ]] || { echo "ERROR: could not resolve parent disk of ${src_root_part}" >&2; exit 1; }
 src_disk="/dev/${pk}"
 
-tpm2=0
+tpm2_present=0
 if [[ "$(cat /sys/class/tpm/tpm0/tpm_version_major 2>/dev/null || true)" == 2 ]]; then
+    tpm2_present=1
+fi
+secure_boot="$(python3 - <<'PY'
+import glob
+import pathlib
+
+paths = sorted(glob.glob("/sys/firmware/efi/efivars/SecureBoot-*"))
+if not paths:
+    print("0")
+else:
+    try:
+        data = pathlib.Path(paths[0]).read_bytes()
+        print("1" if (len(data) >= 5 and data[4] == 1) else "0")
+    except OSError:
+        print("0")
+PY
+)"
+tpm2=0
+if [[ "${tpm2_present}" == 1 && "${secure_boot}" == 1 ]]; then
     tpm2=1
+elif [[ "${tpm2_present}" == 1 ]]; then
+    echo "UEFI Secure Boot is disabled: skipping PCR 7 TPM2 auto-unlock enrollment (using passphrase + recovery key)"
 fi
 tpm2_pcrs=7
 if [[ "${tpm2}" == 1 && -f /run/gelatinous-live/ventoy ]]; then

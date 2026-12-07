@@ -172,10 +172,11 @@ OCI image:
 - **Flatpak-first for third-party apps (with native Google Chrome exception):** `flatpak` +
   `flatpak-spawn` with vendored `/etc/flatpak/remotes.d/flathub.flatpakrepo`
   (`DeployCollectionID=org.flathub.Stable`) for end-user apps, keeping Fedora
-  Flatpak remotes disabled. **`google-chrome-stable`** (`158.0.8127.107-1` from
-  Google's GPG-signed RPM repo) is installed natively on the host as an
-  explicit exception so both live boot and the installed desktop have a working
-  browser on the dock with direct `.local` mDNS resolution (Flatpak browser
+  Flatpak remotes disabled. **`google-chrome-stable`** (from Google's GPG-signed
+  RPM repo, updated via daily scheduled GitLab CI image rebuilds and applied on
+  installed hosts by `uupd`) is installed natively on the host as an explicit
+  exception so both live boot and the installed desktop have a working browser on
+  the dock with direct `.local` mDNS resolution (Flatpak browser sandboxes block
   sandboxes block direct NSS/mDNS `.local` access unless exposed via an extra
   host socket/resolver). Its payload is relocated from `/var/opt/google` to
   `/usr/lib/opt/google` during image build and exposed at `/opt/google` via
@@ -307,28 +308,40 @@ flowchart LR
      default avatar, Plymouth `watermark.png`), native `google-chrome-stable`
      (`/usr/lib/opt/google` + `/opt/google` `tmpfiles.d` symlink + COSMIC dock
      favorites pin), host mDNS (`resolved` + NetworkManager drop-ins), dynamic
-     `greetd` routing (`gelatinous-greetd-config`) for live-media `liveuser`
-     autologin and installed first-boot OEM `cosmic-initial-setup` (`UID 984`),
-     `gelatinous-oem-handoff.{path,service}` (bridging upstream `pop-os/cosmic-greeter`
-     PR #267 `InitialSetupEnd` to transfer OEM `.config/cosmic` / `.local/state/cosmic`,
-     create `~/.config/cosmic-initial-setup-done`, populate `/etc/{subuid,subgid}`,
+     `greetd` routing (`gelatinous-greetd-config` writing runtime config under
+     `/run/greetd/cosmic-greeter-runtime.toml` with `xdm_var_run_t`) for
+     live-media `liveuser` autologin and installed first-boot OEM
+     `cosmic-initial-setup` (`UID 984`), `gelatinous-oem-handoff.{path,service}`
+     (bridging upstream `pop-os/cosmic-greeter` PR #267 `InitialSetupEnd` to
+     transfer OEM `.config/cosmic` / `.local/state/cosmic`, create
+     `~/.config/cosmic-initial-setup-done`, populate `/etc/{subuid,subgid}`,
      and relabel SELinux, while seeding OEM-only `autotile = true` via `tmpfiles.d`
      to work around `pop-os/cosmic-initial-setup#132` and stripping it during
-     handoff so the created user keeps floating windows), and
+     handoff so the created user keeps floating windows; retrying non-zero on
+     timeout so handoff never silently marks active), `gelatinous-luks-guard.service`
+     (first-boot guard via `libcryptsetup` that fails closed if an interrupted
+     setup left an empty-passphrase LUKS2 keyslot), and
      `gelatinous-tpm2-reenroll.service` (upgrading temporary PCR 0 LUKS2 tokens to
-     bare-metal PCR 7 on first reboot after a Ventoy live install).
+     bare-metal PCR 7 on first reboot after a Ventoy live install when UEFI
+     Secure Boot is active, ordered after `tpm2.target` with actionable MOTD/console
+     notices on failure).
    - `iso/raw/` builds both an ADR-0001 `bootc` composefs raw disk image and a
      **Ventoy-compatible UEFI hybrid ISO9660** (`iso/raw/build-iso.sh`: `xorriso`
      + `mksquashfs` zstd `LiveOS/squashfs.img` packing `os-disk.raw`, signed
      `shimx64.efi` → `gcdx64.efi` via `AS cdboot` extracted without entering the
-     OS rpmdb, `gelatinous-live-iso.service` initrd loop attachment with Ventoy
-     `dm-linear` detection and removal of Ventoy's `pre-pivot` hooks before
-     `/sysroot/etc` overlayfs copy-up can drop SELinux `etc_t` labels,
+     OS rpmdb, `gelatinous-live-iso.service` initrd loop attachment with `isofs`
+     and Ventoy `dm-linear` detection plus removal of Ventoy's `pre-pivot` hooks
+     before `/sysroot/etc` overlayfs copy-up can drop SELinux `etc_t` labels,
      `hanthor/systemd` `systemd-sysinstall`/`systemd-repart`/`systemd-cryptenroll`,
      and clean unpatched `hanthor/gnome-setup` pages
      `language;keyboard;prerelease-warning;eula;try-or-install;installer;disk-passphrase;recovery-key;installer-done`
-     with `patchelf --add-needed libxml2.so.16`). Installed disks land in
-     pristine 0-user OEM state so first boot runs COSMIC's full OEM experience
+     with `patchelf --add-needed libxml2.so.16`). Auto-unlock TPM2 PCR 7
+     enrollment is gated on active UEFI Secure Boot (systems with Secure Boot
+     disabled prompt for a disk passphrase + recovery key), and freshly
+     installed systems carry the installer layer until their first `bootc upgrade`
+     / `uupd` switches to `TARGET_IMGREF` (`work:latest` by default; unpublished
+     `gaming` / `gaming-nvidia` builds require `TARGET_IMGREF=...` or
+     `ALLOW_UNPUBLISHED_TARGET=1`). Installed disks land in pristine 0-user OEM state so first boot runs COSMIC's full OEM experience
      (account creation, timezone, appearance, panel/dock layout, workflow,
      shortcuts, launcher) before `greetd` transitions automatically to
      `cosmic-greeter`.

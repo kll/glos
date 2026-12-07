@@ -1,15 +1,27 @@
 #!/usr/bin/bash
 set -euo pipefail
 
+has_karg() {
+    local target="$1" arg
+    local -a cmdline=()
+    read -r -a cmdline </proc/cmdline
+    for arg in "${cmdline[@]}"; do
+        [[ "${arg}" == "${target}" ]] && return 0
+    done
+    return 1
+}
+
 BASE_CFG="/etc/greetd/cosmic-greeter.toml"
-RUNTIME_CFG="/etc/greetd/cosmic-greeter-runtime.toml"
+RUNTIME_DIR="/run/greetd"
+RUNTIME_CFG="${RUNTIME_DIR}/cosmic-greeter-runtime.toml"
 
 if [[ ! -f "${BASE_CFG}" ]]; then
     echo "ERROR: missing base greetd config ${BASE_CFG}" >&2
     exit 1
 fi
 
-tmp="$(mktemp /etc/greetd/.cosmic-greeter-runtime.XXXXXX)"
+install -d -m 0755 "${RUNTIME_DIR}"
+tmp="$(mktemp "${RUNTIME_DIR}/.cosmic-greeter-runtime.XXXXXX")"
 cleanup() {
     rm -f "${tmp}"
 }
@@ -17,15 +29,14 @@ trap cleanup EXIT
 
 cat "${BASE_CFG}" > "${tmp}"
 
-if grep -qw gelatinous.live /proc/cmdline && id liveuser >/dev/null 2>&1; then
+if has_karg gelatinous.live && id liveuser >/dev/null 2>&1; then
     cat >> "${tmp}" <<'EOF'
 
 [initial_session]
 command = "/usr/bin/start-cosmic"
 user = "liveuser"
 EOF
-elif ! grep -qw gelatinous.live /proc/cmdline \
-    && [[ ! -e /etc/gelatinous/skip-initial-setup ]] \
+elif ! has_karg gelatinous.live \
     && id cosmic-initial-setup >/dev/null 2>&1 \
     && ! awk -F: '$3 >= 1000 && $3 < 60000 && $1 != "nobody" { found=1 } END { exit !found }' /etc/passwd; then
     cat >> "${tmp}" <<'EOF'
@@ -39,4 +50,6 @@ fi
 chmod 0644 "${tmp}"
 mv -f "${tmp}" "${RUNTIME_CFG}"
 trap - EXIT
-restorecon "${RUNTIME_CFG}" 2>/dev/null || true
+# /run/greetd has no file_contexts entry and defaults to var_run_t, which
+# xdm_t (greetd) cannot read; label explicitly as xdm_var_run_t rather than restorecon.
+chcon -t xdm_var_run_t "${RUNTIME_DIR}" "${RUNTIME_CFG}" 2>/dev/null || true

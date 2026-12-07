@@ -660,7 +660,7 @@ launch_qemu live 1 "${WORK_DIR}/stage1-live-serial.log"
 wait_for_ssh 90 "${WORK_DIR}/stage1-live-serial.log"
 check_system_clean "stage1-live-boot"
 
-ssh_vm 'grep -qw gelatinous.live /proc/cmdline && grep -qw "gelatinous.live.installer=gnome-setup" /proc/cmdline' || {
+ssh_vm 'grep -qE "(^| )gelatinous\.live( |$)" /proc/cmdline && grep -qE "(^| )gelatinous\.live\.installer=gnome-setup( |$)" /proc/cmdline' || {
     echo "ERROR: live /proc/cmdline missing gelatinous.live args" >&2
     exit 1
 }
@@ -724,6 +724,11 @@ if [[ "${LIVE_ONLY}" == "1" ]]; then
         test -f /usr/share/dbus-1/system-services/fi.w1.wpa_supplicant1.service
         test -f /usr/lib/firmware/regulatory.db
     '
+    if [[ "${SECURE_BOOT}" == "1" ]]; then
+        ssh_vm 'grep -qx "Encrypt=key-file+tpm2" /run/gelatinous-live/repart.d/*-copy.conf && grep -qx "TPM2PCRs=7" /run/gelatinous-live/repart.d/*-copy.conf'
+    else
+        ssh_vm 'grep -qx "Encrypt=key-file" /run/gelatinous-live/repart.d/*-copy.conf && ! grep -q "^TPM2PCRs=" /run/gelatinous-live/repart.d/*-copy.conf'
+    fi
     check_no_avc_denials "stage1-live-only"
     poweroff_vm
     stop_swtpm
@@ -810,15 +815,27 @@ echo "Clicking Welcome 'Install Now' button at (${INSTALL_X}, ${INSTALL_Y})..."
 qmp_cmd click "${INSTALL_X}" "${INSTALL_Y}"
 sleep 2.5
 
-ssh_vm '
-    set -euo pipefail
-    for sock_unit in gelatinous-sysinstall.socket gelatinous-cryptenroll.socket; do
-        [[ "$(systemctl is-active "${sock_unit}")" == "active" ]]
-    done
-    grep -q "Encrypt=key-file+tpm2" /run/gelatinous-live/repart.d/*-copy.conf
-    grep -q "TPM2PCRs=7" /run/gelatinous-live/repart.d/*-copy.conf
-    ! grep -q "^Encrypt=" /run/gelatinous-live/repart-unencrypted.d/*-copy.conf
-' || {
+if [[ "${SECURE_BOOT}" == "1" ]]; then
+    ssh_vm '
+        set -euo pipefail
+        for sock_unit in gelatinous-sysinstall.socket gelatinous-cryptenroll.socket; do
+            [[ "$(systemctl is-active "${sock_unit}")" == "active" ]]
+        done
+        grep -qx "Encrypt=key-file+tpm2" /run/gelatinous-live/repart.d/*-copy.conf
+        grep -qx "TPM2PCRs=7" /run/gelatinous-live/repart.d/*-copy.conf
+        ! grep -q "^Encrypt=" /run/gelatinous-live/repart-unencrypted.d/*-copy.conf
+    '
+else
+    ssh_vm '
+        set -euo pipefail
+        for sock_unit in gelatinous-sysinstall.socket gelatinous-cryptenroll.socket; do
+            [[ "$(systemctl is-active "${sock_unit}")" == "active" ]]
+        done
+        grep -qx "Encrypt=key-file" /run/gelatinous-live/repart.d/*-copy.conf
+        ! grep -q "^TPM2PCRs=" /run/gelatinous-live/repart.d/*-copy.conf
+        ! grep -q "^Encrypt=" /run/gelatinous-live/repart-unencrypted.d/*-copy.conf
+    '
+fi || {
     echo "ERROR: live sysinstall sockets or repart definitions check failed" >&2
     exit 1
 }
@@ -944,8 +961,9 @@ if [[ "${UNENCRYPTED}" == "0" ]]; then
     enrolled_ok=0
     for attempt in $(seq 1 20); do
         luks_dump="$(ssh_vm "cryptsetup luksDump ${luks_part} 2>&1" || true)"
-        if grep -q 'systemd-recovery' <<<"${luks_dump}" && \
-           ! ssh_vm "cryptsetup open --test-passphrase --disable-external-tokens ${luks_part} </dev/null 2>/dev/null"; then
+        empty_rc=0
+        ssh_vm "python3 -c 'import ctypes, sys; lib = ctypes.CDLL(\"libcryptsetup.so.12\"); lib.crypt_init.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_char_p]; lib.crypt_load.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]; lib.crypt_activate_by_passphrase.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32]; lib.crypt_free.argtypes = [ctypes.c_void_p]; cd = ctypes.c_void_p(); sys.exit(2) if lib.crypt_init(ctypes.byref(cd), sys.argv[1].encode()) < 0 else None; ok = lib.crypt_load(cd, b\"LUKS2\", None); sys.exit((lib.crypt_free(cd) or 2)) if ok < 0 else None; r = lib.crypt_activate_by_passphrase(cd, None, -1, b\"\", 0, 0); lib.crypt_free(cd); sys.exit(0 if r >= 0 else 1)' '${luks_part}' 2>/dev/null" || empty_rc=$?
+        if grep -q 'systemd-recovery' <<<"${luks_dump}" && [[ "${empty_rc}" -eq 1 ]]; then
             enrolled_ok=1
             break
         fi
@@ -1017,7 +1035,7 @@ launch_qemu installed 1 "${WORK_DIR}/stage2-installed-serial.log"
 wait_for_ssh 120 "${WORK_DIR}/stage2-installed-serial.log"
 check_system_clean "stage2-installed-boot"
 
-ssh_vm '! grep -qw gelatinous.live /proc/cmdline && grep -qE "composefs(\.digest)?=" /proc/cmdline && grep -qw rhgb /proc/cmdline && grep -qw quiet /proc/cmdline' || {
+ssh_vm '! grep -qE "(^| )gelatinous\.live( |$)" /proc/cmdline && grep -qE "composefs(\.digest)?=" /proc/cmdline && grep -qw rhgb /proc/cmdline && grep -qw quiet /proc/cmdline' || {
     echo "ERROR: unexpected /proc/cmdline on installed boot: $(ssh_vm 'cat /proc/cmdline')" >&2
     exit 1
 }
@@ -1033,8 +1051,18 @@ else
     }
 fi
 
-ssh_vm 'test ! -e /boot/loader/entries/gelatinous-live.conf && efibootmgr | grep -q "Gelatinous OS"' || {
-    echo "ERROR: live entry persisted or Gelatinous OS NVRAM boot entry missing" >&2
+ssh_vm '
+    set -euo pipefail
+    test ! -e /boot/loader/entries/gelatinous-live.conf
+    [[ "$(efibootmgr | grep -cE "^Boot[0-9A-Fa-f]{4}\*?[[:space:]]+Gelatinous OS([[:space:]]|$)")" == "1" ]]
+    test -f /run/greetd/cosmic-greeter-runtime.toml
+    [[ "$(ls -Z /run/greetd/cosmic-greeter-runtime.toml | awk "{print \$1}")" == *":xdm_var_run_t:"* ]]
+    test ! -e /etc/greetd/cosmic-greeter-runtime.toml
+    [[ "$(systemctl show -p ActiveState --value gelatinous-luks-guard.service)" == "active" ]]
+    [[ "$(systemctl show -p Result --value gelatinous-luks-guard.service)" == "success" ]]
+    test ! -e /run/gelatinous-luks-empty-slot
+' || {
+    echo "ERROR: live entry persisted, Gelatinous OS NVRAM boot entry mismatch, greetd runtime config, or LUKS guard failed" >&2
     exit 1
 }
 

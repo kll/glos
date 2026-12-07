@@ -164,6 +164,7 @@ required_enabled=(
     cosmic-greeter.service
     cosmic-greeter-daemon.service
     gelatinous-oem-handoff.path
+    gelatinous-luks-guard.service
     gelatinous-tpm2-reenroll.service
     accounts-daemon.service
     power-profiles-daemon.service
@@ -264,6 +265,7 @@ if "console=tty1" not in kargs:
 PY
 
 test -x /usr/libexec/gelatinous-greetd-config
+test -x /usr/libexec/gelatinous-luks-guard
 test -x /usr/libexec/gelatinous-oem-handoff
 test -x /usr/libexec/gelatinous-tpm2-reenroll
 test -x /usr/bin/start-cosmic
@@ -322,9 +324,14 @@ for line in pathlib.Path("/usr/lib/os-release").read_text(encoding="utf-8").spli
         continue
     k, v = line.split("=", 1)
     parsed[k] = v.strip().strip('"')
+variant = {
+    "work": "COSMIC Work",
+    "gaming": "COSMIC Gaming",
+    "gaming-nvidia": "COSMIC Gaming NVIDIA",
+}[flavor]
 want = {
     "NAME": "Gelatinous OS",
-    "PRETTY_NAME": "Gelatinous OS (COSMIC Work)",
+    "PRETTY_NAME": f"Gelatinous OS ({variant})",
     "VARIANT_ID": flavor,
     "IMAGE_ID": f"gelatinous-{flavor}",
     "HOME_URL": "https://gitlab.com/gelatinous/os",

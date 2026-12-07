@@ -3,8 +3,23 @@
 # until upstream pop-os/cosmic-greeter PR #267 (InitialSetupEnd) lands.
 set -euo pipefail
 
-if grep -qw gelatinous.live /proc/cmdline; then
+has_karg() {
+    local target="$1" arg
+    local -a cmdline=()
+    read -r -a cmdline </proc/cmdline
+    for arg in "${cmdline[@]}"; do
+        [[ "${arg}" == "${target}" ]] && return 0
+    done
+    return 1
+}
+
+if has_karg gelatinous.live; then
     exit 0
+fi
+
+if [[ -e /run/gelatinous-luks-empty-slot ]]; then
+    echo "ERROR: gelatinous-oem-handoff: refusing to finish OEM setup while /run/gelatinous-luks-empty-slot exists" >&2
+    exit 1
 fi
 
 OEM_HOME="/run/cosmic-initial-setup"
@@ -14,25 +29,52 @@ if [[ ! -f "${DONE_MARKER}" ]]; then
 fi
 
 user="" uid="" gid="" home_dir="" real_home=""
+fb_user="" fb_uid="" fb_gid="" fb_real_home="" fb_pw_hash="" fb_in_wheel=0
 for _ in $(seq 1 60); do
+    fb_user="" fb_uid="" fb_gid="" fb_real_home="" fb_pw_hash="" fb_in_wheel=0
     line="$(awk -F: '$3 >= 1000 && $3 < 60000 && $1 != "nobody" { print $1 "\t" $3 "\t" $4 "\t" $6; exit }' /etc/passwd || true)"
     if [[ -n "${line}" ]]; then
-        IFS=$'\t' read -r user uid gid home_dir <<<"${line}"
-        real_home="$(realpath -m "${home_dir}")"
-        pw_hash="$(getent shadow "${user}" 2>/dev/null | cut -d: -f2 || true)"
-        if [[ -n "${real_home}" && -d "${real_home}" && "${pw_hash}" == \$* ]] \
-            && id -nG "${user}" 2>/dev/null | grep -qw wheel; then
-            break
+        IFS=$'\t' read -r cand_user cand_uid cand_gid home_dir <<<"${line}"
+        cand_real_home="$(realpath -m "${home_dir}")"
+        pw_hash="$(getent shadow "${cand_user}" 2>/dev/null | cut -d: -f2 || true)"
+        in_wheel=0
+        if [[ " $(id -nG "${cand_user}" 2>/dev/null || true) " == *" wheel "* ]]; then
+            in_wheel=1
         fi
-        user=""
-        real_home=""
+        if [[ -n "${cand_real_home}" && -d "${cand_real_home}" ]]; then
+            if [[ "${pw_hash}" == \$* && "${in_wheel}" == 1 ]]; then
+                user="${cand_user}"
+                uid="${cand_uid}"
+                gid="${cand_gid}"
+                real_home="${cand_real_home}"
+                break
+            fi
+            fb_user="${cand_user}"
+            fb_uid="${cand_uid}"
+            fb_gid="${cand_gid}"
+            fb_real_home="${cand_real_home}"
+            fb_pw_hash="${pw_hash}"
+            fb_in_wheel="${in_wheel}"
+        fi
     fi
     sleep 0.25
 done
 
 if [[ -z "${user}" || -z "${real_home}" ]]; then
-    echo "gelatinous-oem-handoff: no completed UID >= 1000 user found; skipping" >&2
-    exit 0
+    if [[ -n "${fb_user}" && -n "${fb_real_home}" ]]; then
+        reasons=()
+        [[ "${fb_in_wheel}" == 1 ]] || reasons+=("not in wheel")
+        [[ "${fb_pw_hash}" == \$* ]] || reasons+=("no hashed password in shadow")
+        echo "WARNING: gelatinous-oem-handoff: proceeding with UID >= 1000 user ${fb_user} (${reasons[*]:-strict check skipped})" >&2
+        user="${fb_user}"
+        uid="${fb_uid}"
+        gid="${fb_gid}"
+        real_home="${fb_real_home}"
+    else
+        echo "ERROR: gelatinous-oem-handoff: no UID >= 1000 user with existing home directory found after 15s" >&2
+        awk -F: '$3 >= 1000 && $3 < 60000 && $1 != "nobody" { print }' /etc/passwd >&2 || true
+        exit 1
+    fi
 fi
 
 for _ in $(seq 1 20); do

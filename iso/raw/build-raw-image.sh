@@ -33,7 +33,22 @@ else
     OUT="${REPO_ROOT}/output/iso/gelatinous-${FLAVOR}-installer.raw"
 fi
 
-TARGET_IMGREF="${TARGET_IMGREF:-registry.gitlab.com/gelatinous/os/${FLAVOR}:latest}"
+if [[ -z "${TARGET_IMGREF:-}" ]]; then
+    case "${FLAVOR}" in
+        work)
+            TARGET_IMGREF="registry.gitlab.com/gelatinous/os/work:latest"
+            ;;
+        gaming|gaming-nvidia)
+            if [[ "${ALLOW_UNPUBLISHED_TARGET:-0}" == "1" ]]; then
+                TARGET_IMGREF="registry.gitlab.com/gelatinous/os/${FLAVOR}:latest"
+                echo "WARNING: CI does not publish ${FLAVOR}; ALLOW_UNPUBLISHED_TARGET=1 set TARGET_IMGREF=${TARGET_IMGREF} (bootc upgrade will fail offline)" >&2
+            else
+                echo "ERROR: CI does not publish registry.gitlab.com/gelatinous/os/${FLAVOR}; pass TARGET_IMGREF=<registry-ref> (or ALLOW_UNPUBLISHED_TARGET=1 for local/offline testing)" >&2
+                exit 1
+            fi
+            ;;
+    esac
+fi
 RAW_SIZE="${RAW_SIZE:-24G}"
 BTRFS_COMPRESS="${BTRFS_COMPRESS:-zstd}"
 SHRINK="${SHRINK:-1}"
@@ -453,7 +468,7 @@ done
 rm -f "${TMPDIR_WORK}/scratch.raw"
 truncate -s "${INSTALL_SCRATCH_SIZE}" "${TMPDIR_WORK}/scratch.raw"
 
-echo "Building ADR-0001 raw medium ${OUT} inside rootless KVM (ram=${INSTALL_VM_RAM}, vm_debug=${VM_DEBUG})..."
+echo "Building ADR-0001 raw medium ${OUT} inside rootless KVM (ram=${INSTALL_VM_RAM}, vm_debug=${VM_DEBUG}, target_imgref=${TARGET_IMGREF}; first bootc upgrade switches installed system to this ref)..."
 qemu_rc=0
 timeout --foreground "${INSTALL_TIMEOUT}" qemu-system-x86_64 \
     -machine q35,accel=kvm,memory-backend=mem \
