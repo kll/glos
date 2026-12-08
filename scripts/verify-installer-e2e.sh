@@ -702,8 +702,8 @@ ssh_vm '
     /usr/bin/google-chrome-stable --version >/dev/null
     su - liveuser -c "google-chrome-stable --headless --disable-gpu --no-first-run --dump-dom about:blank 2>/dev/null" | grep -i "<html" >/dev/null
     grep -qF "\"google-chrome\"" /usr/share/cosmic/com.system76.CosmicAppList/v1/favorites
-    resolvectl mdns | grep -qx "Global: yes"
-    resolvectl mdns | grep -E "^Link .* yes$" >/dev/null
+    resolvectl mdns | grep -qx "Global: resolve"
+    resolvectl mdns | grep -E "^Link .* resolve$" >/dev/null
     resolvectl status | grep "+mDNS" >/dev/null
 ' || {
     echo "ERROR: live Chrome or mDNS check failed" >&2
@@ -1081,8 +1081,8 @@ ssh_vm "
     [[ \"\$(readlink -f /opt/google)\" == '/usr/lib/opt/google' ]]
     /usr/bin/google-chrome-stable --version >/dev/null
     grep -qF '\"google-chrome\"' /usr/share/cosmic/com.system76.CosmicAppList/v1/favorites
-    resolvectl mdns | grep -qx 'Global: yes'
-    resolvectl mdns | grep -E '^Link .* yes$' >/dev/null
+    resolvectl mdns | grep -qx 'Global: resolve'
+    resolvectl mdns | grep -E '^Link .* resolve$' >/dev/null
     resolvectl status | grep '+mDNS' >/dev/null
     test -f /etc/fastfetch/config.jsonc
     test -f /usr/share/glos/fastfetch-logo.txt

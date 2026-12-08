@@ -54,4 +54,11 @@ for vendor in AuthenticAMD GenuineIntel; do
         exit 1
     fi
 done
+initrd_release="$(lsinitrd -f usr/lib/initrd-release "${initramfs}")"
+for want in 'NAME="Gelatinous OS"' 'DEFAULT_HOSTNAME="gelatinous"'; do
+    if ! grep -qxF "${want}" <<<"${initrd_release}"; then
+        echo "ERROR: ${initramfs} usr/lib/initrd-release missing ${want}" >&2
+        exit 1
+    fi
+done
 echo "Initramfs verified (${initramfs}): btrfs, bootc, ostree, virtiofs, and CPU microcode present"

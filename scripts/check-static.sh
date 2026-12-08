@@ -73,6 +73,7 @@ digest_re = re.compile(r"@sha256:[a-f0-9]{64}$")
 arg_img_re = re.compile(r"^ARG\s+([A-Z0-9_]*_IMAGE)=(.+)$", re.MULTILINE)
 commit_re = re.compile(r"^[0-9a-f]{40}$")
 arg_ref_re = re.compile(r"^ARG\s+(SYSTEMD_REF|GS_REF|BP_REF)=(.+)$", re.MULTILINE)
+oo7_ref_re = re.compile(r"^ARG\s+OO7_REF=(.+)$", re.MULTILINE)
 fedora_builder_re = re.compile(r"^registry\.fedoraproject\.org/fedora:([0-9]+)@sha256:[a-f0-9]{64}$")
 fedora_repo_re = re.compile(r"packages/fedora-([0-9]+)\.repo")
 
@@ -90,6 +91,11 @@ for cfile in (root / "Containerfile", root / "Containerfile.kernel", root / "iso
             continue
         if not digest_re.search(val):
             sys.exit(f"ERROR: {cfile} ARG {name}='{val}' is not pinned by @sha256:<64-hex>")
+    if cfile == root / "Containerfile":
+        oo7_match = oo7_ref_re.search(text)
+        oo7_val = oo7_match.group(1).strip() if oo7_match else ""
+        if not commit_re.fullmatch(oo7_val):
+            sys.exit(f"ERROR: {cfile} ARG OO7_REF='{oo7_val}' is not pinned to a 40-hex commit SHA")
     if cfile in (root / "Containerfile", root / "iso" / "raw" / "Containerfile"):
         repo_vers = set(fedora_repo_re.findall(text))
         if not repo_vers:

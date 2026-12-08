@@ -18,6 +18,17 @@ enable ModemManager.service
 enable systemd-resolved.service
 # wpa_supplicant.service is D-Bus-activated on demand via fi.w1.wpa_supplicant1.service
 enable NetworkManager.service
+enable avahi-daemon.socket
+enable avahi-daemon.service
+
+# Printing, firmware updates, hybrid GPU switching, Intel thermals, and OOM protection
+enable cups.socket
+enable cups.path
+enable cups-browsed.service
+enable fwupd-refresh.timer
+enable switcheroo-control.service
+enable thermald.service
+enable systemd-oomd.service
 
 # Local debug SSH only when ENABLE_SSHD=1 flips this line during build
 disable sshd.service

@@ -44,6 +44,15 @@ required_enabled=(
     ModemManager.service
     systemd-resolved.service
     NetworkManager.service
+    avahi-daemon.socket
+    avahi-daemon.service
+    cups.socket
+    cups.path
+    cups-browsed.service
+    fwupd-refresh.timer
+    switcheroo-control.service
+    thermald.service
+    systemd-oomd.service
     firewalld.service
     brew-setup.service
     uupd.timer
@@ -116,6 +125,40 @@ test -f /usr/lib/tmpfiles.d/gelatinous-google-chrome.conf
 grep -qF '"google-chrome"' /usr/share/cosmic/com.system76.CosmicAppList/v1/favorites
 test -f /usr/lib/systemd/resolved.conf.d/10-gelatinous-mdns.conf
 test -f /usr/lib/NetworkManager/conf.d/10-gelatinous-mdns.conf
+test -f /usr/lib/NetworkManager/conf.d/10-gelatinous-hostname.conf
+grep -qx 'MulticastDNS=resolve' /usr/lib/systemd/resolved.conf.d/10-gelatinous-mdns.conf
+grep -qx 'connection\.mdns=1' /usr/lib/NetworkManager/conf.d/10-gelatinous-mdns.conf
+grep -qx 'hostname-mode=none' /usr/lib/NetworkManager/conf.d/10-gelatinous-hostname.conf
+grep -qx 'x-scheme-handler/https=google-chrome\.desktop' /etc/xdg/cosmic-mimeapps.list
+grep -qx 'x-scheme-handler/https=google-chrome\.desktop' /etc/xdg/mimeapps.list
+test -f /usr/lib/systemd/zram-generator.conf
+test -f /usr/lib/tmpfiles.d/gelatinous-gssproxy.conf
+test -f /usr/share/selinux/packages/gelatinous-hummingbird-fixes.cil
+command -v hostname >/dev/null
+zenity --version >/dev/null
+ping -V >/dev/null
+
+# Verify oo7 Secret Service, XDG Secret portal, PAM login helper, and CLI.
+for f in \
+    /usr/libexec/oo7-daemon \
+    /usr/libexec/oo7-daemon-login \
+    /usr/libexec/oo7-portal \
+    /usr/lib64/security/pam_oo7.so \
+    /usr/bin/oo7-cli \
+    /usr/bin/git-credential-oo7 \
+    /usr/share/xdg-desktop-portal/portals/oo7-portal.portal \
+    /usr/share/dbus-1/services/org.freedesktop.secrets.service \
+    /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.oo7.service \
+    /usr/lib/systemd/user/oo7-daemon.service \
+    /usr/lib/systemd/user/oo7-portal.service; do
+    test -e "${f}" || { echo "ERROR: missing oo7 artifact ${f}" >&2; exit 1; }
+done
+if ldd /usr/libexec/oo7-daemon /usr/libexec/oo7-daemon-login /usr/libexec/oo7-portal /usr/lib64/security/pam_oo7.so /usr/bin/oo7-cli /usr/bin/git-credential-oo7 | grep -q 'not found'; then
+    ldd /usr/libexec/oo7-daemon /usr/libexec/oo7-daemon-login /usr/libexec/oo7-portal /usr/lib64/security/pam_oo7.so /usr/bin/oo7-cli /usr/bin/git-credential-oo7 >&2
+    exit 1
+fi
+oo7-cli --version >/dev/null
+grep -q 'pam_oo7\.so' /etc/pam.d/greetd
 test ! -e /etc/cron.daily/google-chrome
 test -f /etc/fastfetch/config.jsonc
 test -f /usr/share/glos/fastfetch-logo.txt
@@ -253,6 +296,7 @@ required_user_links=(
     sockets.target.wants/pipewire-pulse.socket
     pipewire.service.wants/wireplumber.service
     graphical-session-pre.target.wants/xdg-user-dirs.service
+    default.target.wants/oo7-daemon.service
     sockets.target.wants/dbus.socket
     dbus.service
 )
@@ -308,7 +352,9 @@ fi
 rm -rf /usr/lib/selinux/targeted/previous /usr/lib/selinux/targeted/tmp
 rm -rf /usr/lib/selinux/final
 mkdir -m 0700 /usr/lib/selinux/final
+semodule -n -X 300 -i /usr/share/selinux/packages/gelatinous-hummingbird-fixes.cil
 semodule -n -B
+semodule -lfull | grep -qE '^300[[:space:]]+gelatinous-hummingbird-fixes[[:space:]]+cil([[:space:]]|$)'
 
 homedirs=/etc/selinux/targeted/contexts/files/file_contexts.homedirs
 shipped="$(mktemp)"
