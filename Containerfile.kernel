@@ -1,4 +1,4 @@
-ARG BASE_IMAGE=quay.io/hummingbird-community/os-minimal:latest@sha256:10a1473715bfd929449d957a8038f41c2f65aa7cb7d78c5548f3d9f9ce78a612
+ARG BASE_IMAGE=quay.io/hummingbird-community/os-minimal:latest@sha256:5f786ed7d800cdc2219dfb3b2eba6aa7da7f426bfa3c10b66a9a5a9c3de0e7a1
 
 FROM ${BASE_IMAGE} AS builder
 
