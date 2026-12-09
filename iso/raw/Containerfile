@@ -85,8 +85,8 @@ RUN set -euo pipefail; \
 
 FROM ${SOURCE_IMAGE}
 
-# Install only the GTK4/libadwaita runtime libraries needed by gnome-setup inside the
-# live installer layer, keeping the published OS image free of GTK4 runtime libs
+# Install the remaining gnome-setup runtime libraries (gnome-desktop4 and GLVND)
+# needed inside the live installer layer; gtk4 and libadwaita ship in the base OS
 # (freshly installed ADR-0001 targets carry this installer layer until their first
 # bootc upgrade / uupd switches them back to TARGET_IMGREF).
 RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
@@ -99,8 +99,8 @@ RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fed
     rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | sort -u > "${keys_before}" || true; \
     rpm -qa --qf '%{NAME}.%{ARCH}\t%{RELEASE}\n' | awk -F'\t' '$2 ~ /\.hum[0-9]+(\.|$)/ {print $1}' | sort -u > "${hum_before}"; \
     dnf5 -y install --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
-        gtk4 libadwaita gnome-desktop4 libglvnd-gles libglvnd-opengl; \
-    for forbidden in gnome-shell mutter gdm xdg-desktop-portal-gnome rpm-ostree; do \
+        gnome-desktop4 libglvnd-gles libglvnd-opengl; \
+    for forbidden in gnome-shell mutter gdm xdg-desktop-portal-gnome rpm-ostree gnome-keyring; do \
         if rpm -q --quiet "${forbidden}"; then \
             echo "ERROR: forbidden package installed in installer layer: ${forbidden}" >&2; \
             exit 1; \

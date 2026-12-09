@@ -344,12 +344,32 @@ if [[ -n "${fsverity_errs}" ]]; then
 fi
 ssh_vm 'bootc status'
 
-echo "=== 3. Checking cosmic-greeter, resolved, firewalld, uupd, brew, flatpak, and firmware ==="
-for unit in cosmic-greeter.service cosmic-greeter-daemon.service accounts-daemon.service power-profiles-daemon.service systemd-resolved.service NetworkManager.service firewalld.service uupd.timer; do
+echo "=== 3. Checking cosmic-greeter, resolved, avahi, printing, zram, oomd, firewalld, uupd, brew, flatpak, and firmware ==="
+for unit in cosmic-greeter.service cosmic-greeter-daemon.service accounts-daemon.service power-profiles-daemon.service systemd-resolved.service NetworkManager.service avahi-daemon.service cups.socket cups-browsed.service systemd-oomd.service fwupd-refresh.timer firewalld.service uupd.timer; do
     active="$(ssh_vm "systemctl is-active ${unit}" || true)"
     echo "  ${unit}: ${active}"
     [[ "${active}" == "active" ]] || { echo "ERROR: ${unit} not active (got '${active}')" >&2; exit 1; }
 done
+vm_hostname="$(ssh_vm 'uname -n')"
+echo "VM hostname: ${vm_hostname}"
+[[ "${vm_hostname}" == "gelatinous" ]] || { echo "ERROR: expected hostname 'gelatinous', got '${vm_hostname}'" >&2; exit 1; }
+[[ "$(ssh_vm 'hostname')" == "gelatinous" ]] || { echo "ERROR: hostname CLI did not return 'gelatinous'" >&2; exit 1; }
+avahi_conflicts="$(ssh_vm 'journalctl -b -u avahi-daemon --no-pager | grep -i "Host name conflict" || true')"
+if [[ -n "${avahi_conflicts}" ]]; then
+    echo "ERROR: Avahi hostname conflict observed:" >&2
+    echo "${avahi_conflicts}" >&2
+    exit 1
+fi
+ssh_vm 'swapon --show --noheadings | grep -q "/dev/zram0"' || {
+    echo "ERROR: /dev/zram0 swap device is not active" >&2
+    ssh_vm 'swapon --show' >&2 || true
+    exit 1
+}
+ssh_vm 'resolvectl mdns | grep -qx "Global: resolve"' || {
+    echo "ERROR: expected systemd-resolved Global mDNS mode 'resolve'" >&2
+    ssh_vm 'resolvectl mdns' >&2 || true
+    exit 1
+}
 ssh_vm 'resolvectl status >/dev/null' || { echo "ERROR: resolvectl status failed" >&2; exit 1; }
 
 expected_uupd_ver="${UUPD_VERSION:-$(sed -nE 's/^ARG UUPD_VERSION=v?(.+)$/\1/p' "${REPO_ROOT}/Containerfile" | head -n1)}"
@@ -598,12 +618,40 @@ fi
 
 echo "COSMIC desktop processes running for user cosmic:"
 ssh_vm 'pgrep -au cosmic "cosmic-|xdg-desktop-portal|pipewire|wireplumber"' || { echo "ERROR: expected COSMIC user processes missing" >&2; exit 1; }
-echo "Checking PipeWire/WirePlumber user units for cosmic:"
-for uunit in pipewire.socket pipewire-pulse.socket wireplumber.service; do
+echo "Checking PipeWire/WirePlumber/oo7 user units for cosmic:"
+for uunit in pipewire.socket pipewire-pulse.socket wireplumber.service oo7-daemon.service; do
     ustate="$(ssh_vm "systemctl --machine=cosmic@.host --user is-active ${uunit}" || true)"
     echo "  user unit ${uunit}: ${ustate}"
     [[ "${ustate}" == "active" ]] || { echo "ERROR: user unit ${uunit} is '${ustate}'" >&2; exit 1; }
 done
+ssh_vm "busctl --machine=cosmic@.host --user list | grep -q 'org\.freedesktop\.secrets'" || {
+    echo "ERROR: org.freedesktop.secrets is not registered on user cosmic session D-Bus" >&2
+    exit 1
+}
+oo7_collections="$(ssh_vm 'su - cosmic -c "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus timeout 15 oo7-cli list-collections"')"
+echo "oo7 collections:"
+echo "${oo7_collections}"
+if grep -q '(locked)' <<<"${oo7_collections}"; then
+    echo "ERROR: oo7 login keyring remained locked after PAM greeter login" >&2
+    exit 1
+fi
+oo7_roundtrip="$(ssh_vm 'su - cosmic -c "export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; printf gelatinous-test-secret | timeout 15 oo7-cli store \"Gelatinous VM Test\" test-key=gelatinous-vm-check && val=\$(timeout 15 oo7-cli lookup --secret-only test-key=gelatinous-vm-check) && timeout 15 oo7-cli delete test-key=gelatinous-vm-check && printf \"%s\" \"\${val}\""')"
+[[ "${oo7_roundtrip}" == "gelatinous-test-secret" ]] || {
+    echo "ERROR: oo7-cli roundtrip failed (got '${oo7_roundtrip}')" >&2
+    exit 1
+}
+default_browser="$(ssh_vm 'su - cosmic -c "XDG_CURRENT_DESKTOP=COSMIC xdg-mime query default x-scheme-handler/https"')"
+echo "Default HTTPS handler: ${default_browser}"
+[[ "${default_browser}" == "google-chrome.desktop" ]] || {
+    echo "ERROR: expected default HTTPS handler 'google-chrome.desktop', got '${default_browser}'" >&2
+    exit 1
+}
+ssh_vm 'zenity --version >/dev/null' || { echo "ERROR: zenity --version failed" >&2; exit 1; }
+post_login_host="$(ssh_vm 'uname -n')"
+[[ "${post_login_host}" == "gelatinous" ]] || {
+    echo "ERROR: hostname drifted after login (got '${post_login_host}')" >&2
+    exit 1
+}
 sleep 4
 ppm_to_png_and_check "${OUT_DIR}/desktop.ppm" "${OUT_DIR}/desktop.png" "cosmic-desktop"
 

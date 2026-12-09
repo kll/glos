@@ -7,6 +7,19 @@ ARG KERNEL_CACHE_IMAGE=invalid.invalid/must-pass-kernel-cache-image:unset
 FROM ${BREW_IMAGE} AS brew
 FROM ${COMMON_IMAGE} AS common
 
+# Build oo7 Secret Service daemon, XDG Secret portal, PAM login helper, and CLI
+# against BASE_IMAGE (Fedora 44 only ships oo7-cli 0.4.3; daemon/portal/PAM landed in F45).
+FROM ${BASE_IMAGE} AS oo7-builder
+ARG OO7_REPO=https://github.com/linux-credentials/oo7.git
+ARG OO7_VERSION=0.7.3
+ARG OO7_REF=5cbd7a60afd8bd73063b98e553d908205cdc14a2
+RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
+    --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
+    --mount=type=bind,source=scripts/build-oo7.sh,target=/tmp/build-oo7.sh,ro \
+    --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
+    --mount=type=cache,id=gelatinous-cargo,target=/root/.cargo/registry,sharing=locked \
+    /tmp/build-oo7.sh /out
+
 FROM ${BASE_IMAGE} AS base
 
 # Layer 1: Install common COSMIC + greetd + firmware + desktop plumbing from Hummingbird + build-only Fedora 44 repos.
@@ -28,8 +41,9 @@ RUN --mount=type=bind,from=common,source=/system_files/shared,target=/tmp/common
     --mount=type=bind,source=scripts/stage-base.sh,target=/tmp/stage-base.sh,ro \
     /tmp/stage-base.sh
 
-# Layer 3: Prebuilt Homebrew distribution (01-homebrew.preset is removed in configure-system.sh).
+# Layer 3: Prebuilt Homebrew distribution (01-homebrew.preset is removed in configure-system.sh) and oo7 Secret Service stack.
 COPY --from=brew /system_files /
+COPY --from=oo7-builder /out/usr/ /usr/
 
 # Layer 4: Apply shared desktop presets, kargs override, locale, tmpfiles, Flathub remote, uupd units, ujust recipes, brew profile overrides, and dracut config.
 COPY system_files/common/ /
@@ -43,9 +57,11 @@ FROM base AS work
 COPY system_files/work/ /
 
 ARG ENABLE_SSHD=0
-RUN --mount=type=bind,source=scripts/rebuild-initramfs.sh,target=/tmp/rebuild-initramfs.sh,ro \
+RUN --mount=type=bind,source=scripts/configure-branding.sh,target=/tmp/configure-branding.sh,ro \
+    --mount=type=bind,source=scripts/rebuild-initramfs.sh,target=/tmp/rebuild-initramfs.sh,ro \
     --mount=type=bind,source=scripts/configure-system.sh,target=/tmp/configure-system.sh,ro \
     --mount=type=bind,source=scripts/clean-stage.sh,target=/tmp/clean-stage.sh,ro \
+    /tmp/configure-branding.sh --static work && \
     /tmp/rebuild-initramfs.sh && \
     /tmp/configure-system.sh work && \
     /tmp/clean-stage.sh
@@ -110,9 +126,11 @@ COPY system_files/gaming/ /
 FROM gaming-base AS gaming
 
 ARG ENABLE_SSHD=0
-RUN --mount=type=bind,source=scripts/rebuild-initramfs.sh,target=/tmp/rebuild-initramfs.sh,ro \
+RUN --mount=type=bind,source=scripts/configure-branding.sh,target=/tmp/configure-branding.sh,ro \
+    --mount=type=bind,source=scripts/rebuild-initramfs.sh,target=/tmp/rebuild-initramfs.sh,ro \
     --mount=type=bind,source=scripts/configure-system.sh,target=/tmp/configure-system.sh,ro \
     --mount=type=bind,source=scripts/clean-stage.sh,target=/tmp/clean-stage.sh,ro \
+    /tmp/configure-branding.sh --static gaming && \
     /tmp/rebuild-initramfs.sh && \
     /tmp/configure-system.sh gaming && \
     /tmp/clean-stage.sh
@@ -154,9 +172,11 @@ RUN --mount=type=bind,from=kernel-cache,source=/gelatinous-cache,target=/tmp/gel
 COPY system_files/gaming-nvidia/ /
 
 ARG ENABLE_SSHD=0
-RUN --mount=type=bind,source=scripts/rebuild-initramfs.sh,target=/tmp/rebuild-initramfs.sh,ro \
+RUN --mount=type=bind,source=scripts/configure-branding.sh,target=/tmp/configure-branding.sh,ro \
+    --mount=type=bind,source=scripts/rebuild-initramfs.sh,target=/tmp/rebuild-initramfs.sh,ro \
     --mount=type=bind,source=scripts/configure-system.sh,target=/tmp/configure-system.sh,ro \
     --mount=type=bind,source=scripts/clean-stage.sh,target=/tmp/clean-stage.sh,ro \
+    /tmp/configure-branding.sh --static gaming-nvidia && \
     /tmp/rebuild-initramfs.sh && \
     /tmp/configure-system.sh gaming-nvidia && \
     /tmp/clean-stage.sh

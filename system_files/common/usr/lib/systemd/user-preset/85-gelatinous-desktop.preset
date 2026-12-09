@@ -4,3 +4,4 @@ enable pipewire.socket
 enable pipewire-pulse.socket
 enable wireplumber.service
 enable xdg-user-dirs.service
+enable oo7-daemon.service

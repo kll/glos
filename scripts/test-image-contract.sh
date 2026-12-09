@@ -173,6 +173,15 @@ required_enabled=(
     ModemManager.service
     systemd-resolved.service
     NetworkManager.service
+    avahi-daemon.socket
+    avahi-daemon.service
+    cups.socket
+    cups.path
+    cups-browsed.service
+    fwupd-refresh.timer
+    switcheroo-control.service
+    thermald.service
+    systemd-oomd.service
     firewalld.service
     brew-setup.service
     uupd.timer
@@ -222,6 +231,7 @@ required_user_links=(
     sockets.target.wants/pipewire-pulse.socket
     pipewire.service.wants/wireplumber.service
     graphical-session-pre.target.wants/xdg-user-dirs.service
+    default.target.wants/oo7-daemon.service
     sockets.target.wants/dbus.socket
     dbus.service
 )
@@ -293,8 +303,32 @@ if grep -qF '"org.mozilla.firefox"' /usr/share/cosmic/com.system76.CosmicAppList
     echo "ERROR: CosmicAppList favorites still references missing org.mozilla.firefox" >&2
     exit 1
 fi
-grep -qx 'MulticastDNS=yes' /usr/lib/systemd/resolved.conf.d/10-gelatinous-mdns.conf
-grep -qx 'connection.mdns=2' /usr/lib/NetworkManager/conf.d/10-gelatinous-mdns.conf
+grep -qx 'MulticastDNS=resolve' /usr/lib/systemd/resolved.conf.d/10-gelatinous-mdns.conf
+grep -qx 'connection\.mdns=1' /usr/lib/NetworkManager/conf.d/10-gelatinous-mdns.conf
+grep -qx 'hostname-mode=none' /usr/lib/NetworkManager/conf.d/10-gelatinous-hostname.conf
+grep -qx 'x-scheme-handler/https=google-chrome\.desktop' /etc/xdg/cosmic-mimeapps.list
+grep -qx 'x-scheme-handler/https=google-chrome\.desktop' /etc/xdg/mimeapps.list
+test -f /usr/lib/systemd/zram-generator.conf
+test -f /usr/lib/tmpfiles.d/gelatinous-gssproxy.conf
+command -v hostname >/dev/null
+zenity --version >/dev/null
+ping -V >/dev/null
+for f in \
+    /usr/libexec/oo7-daemon \
+    /usr/libexec/oo7-daemon-login \
+    /usr/libexec/oo7-portal \
+    /usr/lib64/security/pam_oo7.so \
+    /usr/bin/oo7-cli \
+    /usr/bin/git-credential-oo7 \
+    /usr/share/xdg-desktop-portal/portals/oo7-portal.portal \
+    /usr/share/dbus-1/services/org.freedesktop.secrets.service \
+    /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.oo7.service \
+    /usr/lib/systemd/user/oo7-daemon.service \
+    /usr/lib/systemd/user/oo7-portal.service; do
+    test -e "${f}" || { echo "ERROR: missing oo7 artifact ${f}" >&2; exit 1; }
+done
+oo7-cli --version >/dev/null
+grep -q 'pam_oo7\.so' /etc/pam.d/greetd
 test ! -e /etc/cron.daily/google-chrome
 test -f /etc/fastfetch/config.jsonc
 test -f /usr/share/glos/fastfetch-logo.txt
@@ -368,6 +402,7 @@ check_ctx dir /var/home/someone user_home_dir_t
 check_ctx dir /var/home/linuxbrew user_home_dir_t
 check_ctx any /usr/bin/greetd xdm_exec_t
 check_ctx any /var/lib/cosmic-greeter xdm_var_lib_t
+semodule -lfull | grep -qE '^300[[:space:]]+gelatinous-hummingbird-fixes[[:space:]]+cil([[:space:]]|$)'
 
 for sysdir in /usr/bin /usr/lib /usr/lib64; do
     mode="$(stat -c '%a' "${sysdir}")"
@@ -448,6 +483,10 @@ for vendor in AuthenticAMD GenuineIntel; do
         exit 1
     }
 done
+lsinitrd -f usr/lib/initrd-release "${initramfs}" | grep -qxF 'DEFAULT_HOSTNAME="gelatinous"' || {
+    echo "ERROR: ${initramfs} usr/lib/initrd-release missing DEFAULT_HOSTNAME=\"gelatinous\"" >&2
+    exit 1
+}
 
 mapfile -t shims < <(find /usr/lib/efi -mindepth 5 -maxdepth 5 -path '/usr/lib/efi/*/*/EFI/*/shimx64.efi' | sort)
 if [[ ${#shims[@]} -eq 0 ]]; then
