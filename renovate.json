@@ -6,7 +6,9 @@
     "helpers:pinGitHubActionDigests"
   ],
   "timezone": "UTC",
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true
+  },
   "prHourlyLimit": 4,
   "prConcurrentLimit": 4,
   "platformAutomerge": true,
