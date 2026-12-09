@@ -15,8 +15,11 @@ ALIGN_BYTES = 1024 * 1024
 GPT_TAIL_BYTES = ALIGN_BYTES
 
 # GPT partition layout: BIOS-BOOT (only for bootupd's GPT expectations; skipped by
-# UEFI target installs), unencrypted ext4 /boot (GRUB cannot unlock LUKS2 argon2id),
-# FAT32 ESP, and btrfs root last so shrink-raw-image and installer resize work cleanly.
+# UEFI target installs), 1 GiB FAT32 ESP (headroom for firmware/bootloader/future
+# UKI payloads), 2 GiB unencrypted ext4 /boot (GRUB cannot unlock LUKS2 argon2id;
+# leaves headroom for multiple composefs deployments with ~230 MiB --no-hostonly
+# initramfs plus atomic staging without ENOSPC), and btrfs root last so
+# shrink-raw-image and installer resize work cleanly.
 LAYOUT = (
     ("BIOS-BOOT", "21686148-6449-6E6F-744E-656564454649", "1MiB"),
     ("EFI-SYSTEM", "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "1GiB"),
