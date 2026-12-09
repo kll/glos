@@ -704,7 +704,7 @@ ssh_vm '
     grep -qF "\"google-chrome\"" /usr/share/cosmic/com.system76.CosmicAppList/v1/favorites
     resolvectl mdns | grep -qx "Global: resolve"
     resolvectl mdns | grep -E "^Link .* resolve$" >/dev/null
-    resolvectl status | grep "+mDNS" >/dev/null
+    resolvectl status | grep -F "mDNS=resolve" >/dev/null
 ' || {
     echo "ERROR: live Chrome or mDNS check failed" >&2
     exit 1
@@ -1083,7 +1083,7 @@ ssh_vm "
     grep -qF '\"google-chrome\"' /usr/share/cosmic/com.system76.CosmicAppList/v1/favorites
     resolvectl mdns | grep -qx 'Global: resolve'
     resolvectl mdns | grep -E '^Link .* resolve$' >/dev/null
-    resolvectl status | grep '+mDNS' >/dev/null
+    resolvectl status | grep -F 'mDNS=resolve' >/dev/null
     test -f /etc/fastfetch/config.jsonc
     test -f /usr/share/glos/fastfetch-logo.txt
     test -f /usr/share/icons/hicolor/256x256/apps/glos-logo.png
