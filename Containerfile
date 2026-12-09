@@ -35,8 +35,8 @@ RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fed
 
 # Layer 2: Stage allowlisted Bluefin common helpers and verified uupd binary.
 # Updated atomically as a pair by renovate.json (github-release-attachments); keep adjacent.
-ARG UUPD_VERSION=v1.5.9
-ARG UUPD_SHA256=b97b2cbf3475874ceb2f3175b2ceb842e49f7011e64419f4e9f8540f53d276a1
+ARG UUPD_VERSION=v1.5.10
+ARG UUPD_SHA256=40478a7d2fef3048981f90cc7b4617c681340b1cf390e7c74e86c44015393c27
 RUN --mount=type=bind,from=common,source=/system_files/shared,target=/tmp/common-shared,ro \
     --mount=type=bind,source=scripts/stage-base.sh,target=/tmp/stage-base.sh,ro \
     /tmp/stage-base.sh
