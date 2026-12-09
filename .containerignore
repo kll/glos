@@ -8,4 +8,4 @@ docs
 README.md
 AGENTS.md
 Justfile
-.gitlab-ci.yml
+.github

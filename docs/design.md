@@ -47,66 +47,68 @@ upstream-signed Secure Boot without custom MOK on the `work` image, and allow
 direct `COPY --from=` reuse of Universal Blue OCI artifacts (`ublue-os/brew`,
 `projectbluefin/common`).
 
-## Hosting & CI/CD (GitLab)
+## Hosting & CI/CD (GitHub)
 
-Utahraptor is hosted on GitHub (`ghcr.io` + GitHub Actions). This project is
-hosted on **GitLab**:
+Utahraptor is hosted on GitHub (`ghcr.io` + GitHub Actions), and this project is
+likewise hosted on **GitHub** (`github.com/kll/glos`):
 
-- **Container Registry:** `registry.gitlab.com/<namespace>/<project>` using
-  nested image paths under one project where convenient (e.g., `/work`,
-  `/gaming`, `/gaming-nvidia`, `/kernel-cache`, `/packages`).
-- **CI/CD:** `.gitlab-ci.yml` + GitLab Runners.
-  - Note: GitLab.com shared SaaS runners (`saas-linux-small-amd64`: 2 vCPU, 8 GB
-    RAM, ~25–30 GB disk, no `/dev/kvm`) have tight storage and timeout budgets.
-    `scripts/ci-build-work.sh` probes real `overlay` and `fuse-overlayfs` mounts
-    before falling back to `vfs` with `BUILDAH_LAYERS=false` (so 3.5 GB layers
-    are not duplicated per instruction) and prunes build cache/dangling images
-    before pushing. Heavy kernel builds (`Containerfile.kernel`) and
-    hardware-accelerated QEMU E2E tests (`just verify-vm`) run locally or require
-    a self-hosted runner with `/dev/kvm`.
-- **Image & repo signing:** Keyless Cosign v3 signing via GitLab CI OIDC
-  (`id_tokens: SIGSTORE_ID_TOKEN`, issuer `https://gitlab.com`), using
-  `cgr.dev/chainguard/cosign` (since `ghcr.io/sigstore/cosign/cosign` is
-  distroless without `/bin/sh`). Because `registry.gitlab.com` supports OCI 1.1
-  manifest `subject` fields while not serving `/v2/.../referrers/<digest>`
-  (`404`), Cosign v3's `WriteReferrer` -> `commitManifest` automatically falls
-  back to OCI 1.1 referrers tags (`sha256-<hex>`), and `cosign verify`
-  auto-discovers the signature when given an immutable `@sha256:...` digest.
-- **Dependency pinning:** Digest-pinned `Containerfile` `ARG`s and `.gitlab-ci.yml`
-  job images, kept current via Mend Renovate (`renovate.json`) with daily
-  `platformAutomerge: true` updates for `work` base/helper images and `uupd`.
+- **Container Registry:** `ghcr.io/kll/glos/<flavor>` using nested package paths
+  under the `kll` namespace (e.g., `/work`, `/gaming`, `/gaming-nvidia`,
+  `/kernel-cache`, `/packages`) so they do not collide with any flat
+  `ghcr.io/kll/glos*` legacy packages.
+- **CI/CD:** `.github/workflows/build.yml` + GitHub Actions `ubuntu-24.04` runners.
+  - Note: Public GitHub-hosted `ubuntu-24.04` runners provide 4 vCPU and 16 GB RAM
+    with unlimited minutes, while starting with ~14 GB guaranteed free disk due
+    to preinstalled toolchains. `build-work` reclaims runner disk space first and
+    runs `scripts/ci-build-work.sh` inside pinned
+    `quay.io/podman/stable:v6.2.1-immutable` with host `/var/tmp/podman-storage`
+    mounted at `/var/lib/containers` for kernel `overlay` storage and Podman
+    6.2.1 parity with local Fedora hosts. Heavy kernel builds
+    (`Containerfile.kernel`) and full QEMU E2E tests (`just verify-vm`,
+    `just verify-installer-iso`) remain local.
+- **Image & repo signing:** Keyless Cosign v3 signing via GitHub Actions OIDC
+  (`id-token: write`, issuer `https://token.actions.githubusercontent.com`),
+  installed via `sigstore/cosign-installer` (`cosign` v3.1.5). Because `ghcr.io`
+  supports OCI 1.1 manifest `subject` fields while returning `404` on
+  `/v2/.../referrers/<digest>`, Cosign v3's `WriteReferrer` -> `commitManifest`
+  automatically falls back to OCI 1.1 referrers tags (`sha256-<hex>`), and
+  `cosign verify` auto-discovers the signature when given an immutable
+  `@sha256:...` digest.
+- **Dependency pinning:** Digest-pinned `Containerfile` `ARG`s and workflow
+  container images plus full 40-hex commit-SHA-pinned GitHub Actions in
+  `.github/workflows/*.yml`, kept current via Mend Renovate (`renovate.json`) with
+  daily `platformAutomerge: true` updates for `work` base/helper images and
+  `uupd`.
 
-### One-Time GitLab & Renovate Setup
+### One-Time GitHub & Renovate Setup
 
-1. **Daily pipeline schedule (`main`):** In GitLab UI (*Build → Pipeline
-   schedules → New schedule*), create an active daily schedule targeting `main`
-   (for example `0 7 * * *` UTC, after Renovate's `before 6am` UTC window) so
-   `registry.gitlab.com/gelatinous/os/work:latest` picks up daily Fedora 44
-   RPM updates even when no image pins change.
-2. **Mend Renovate hosted app:** Enable `gelatinous/os` in the Mend Developer
-   Platform (`developer.mend.io`) for GitLab.com so `renovate.json` runs
-   without maintaining an in-repo `RENOVATE_TOKEN` or runner job. Ensure the
-   Renovate bot/app has permission to merge into `main` on green pipelines.
-3. **Branch & MR auto-merge settings:** Under *Settings → Merge requests*,
-   enable **Pipelines must succeed** so Renovate's `platformAutomerge` only
-   lands MRs after `lint-static`, SAST, Secret Detection, and `build-work`
-   (including `bootc container lint --fatal-warnings` and
-   `scripts/test-image-contract.sh`) pass.
-4. **Container Registry cleanup policy (recommended):** Under *Settings →
-   Packages and registries → Container registry*, configure an expiration
-   policy to prune older `sha-*` and `YYYYMMDD` tags while keeping `latest` and
-   recent signed releases.
+1. **Public GHCR package visibility:** After the first `main` workflow run pushes
+   `ghcr.io/kll/glos/work`, flip package visibility from **Private** to
+   **Public** in GitHub Packages settings so `bootc` and anonymous `podman pull`
+   work without authentication.
+2. **Daily schedule (`main`):** Configured in `.github/workflows/build.yml`
+   (`0 7 * * *` UTC, after Renovate's `before 6am` UTC window) so
+   `ghcr.io/kll/glos/work:latest` picks up daily Fedora 44 RPM updates even when
+   no image pins change.
+3. **Mend Renovate GitHub App:** Enable `kll/glos` in the Mend Renovate GitHub
+   App (`github.com/apps/renovate`) so `renovate.json` runs without maintaining
+   an in-repo `RENOVATE_TOKEN` or runner job.
+4. **Branch ruleset, auto-merge, & secret scanning:** Under *Settings → General*,
+   enable **Allow auto-merge**; under *Settings → Rules → Rulesets*, require
+   `Static checks` and `Build & test work image` before merging into `main` so
+   Renovate's `platformAutomerge` only lands green PRs; under *Settings → Code
+   security*, enable **Secret scanning** and **Push protection**.
 
 ### End-User Sigstore Verification
 
 Resolve the current `work:latest` digest (or pin a dated tag) and verify its
-keyless Sigstore signature against the `main` branch pipeline identity:
+keyless Sigstore signature against the `main` branch workflow identity:
 
 ```bash
-DIGEST="$(skopeo inspect --format '{{.Digest}}' docker://registry.gitlab.com/gelatinous/os/work:latest)"
-cosign verify "registry.gitlab.com/gelatinous/os/work@${DIGEST}" \
-  --certificate-oidc-issuer "https://gitlab.com" \
-  --certificate-identity "https://gitlab.com/gelatinous/os//.gitlab-ci.yml@refs/heads/main"
+DIGEST="$(skopeo inspect --format '{{.Digest}}' docker://ghcr.io/kll/glos/work:latest)"
+cosign verify "ghcr.io/kll/glos/work@${DIGEST}" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity "https://github.com/kll/glos/.github/workflows/build.yml@refs/heads/main"
 ```
 
 ## Reference architecture: how Utahraptor works
@@ -173,7 +175,7 @@ OCI image:
   `flatpak-spawn` with vendored `/etc/flatpak/remotes.d/flathub.flatpakrepo`
   (`DeployCollectionID=org.flathub.Stable`) for end-user apps, keeping Fedora
   Flatpak remotes disabled. **`google-chrome-stable`** (from Google's GPG-signed
-  RPM repo, updated via daily scheduled GitLab CI image rebuilds and applied on
+  RPM repo, updated via daily scheduled GitHub Actions image rebuilds and applied on
   installed hosts by `uupd`) is installed natively on the host as an explicit
   exception so both live boot and the installed desktop have a working browser on
   the dock with direct `.local` mDNS resolution (Flatpak browser sandboxes block
@@ -272,21 +274,21 @@ flowchart LR
    - Keep build-only bind-mounted Fedora 44 repos (`priority=90` behind
      Hummingbird `priority=10`, strict `.hum*` base preservation check, and
      rpmdb pubkey leak gate) for Milestone 2B; defer an OCI RPM package factory
-     under `registry.gitlab.com/gelatinous/os/packages` to Milestone 3 unless
+     under `ghcr.io/kll/glos/packages` to Milestone 3 unless
      triggered sooner by CI/signing reproducibility needs or Fedora/Hummingbird
      ABI drift.
-4. **Milestone 3A — `work`-only GitLab CI, contract tests, Cosign OIDC, and Renovate [Complete]:**
-   - `.gitlab-ci.yml` runs GitLab SAST & Secret Detection, `scripts/check-static.sh`
-     (`bash -n`, `check-pins.sh`, JSON/TOML/digest-pin validation, Renovate regex
-     smoke check), builds `work` via `podman` (`scripts/ci-build-work.sh` +
-     `bootc container lint --fatal-warnings`), executes pre-push container
-     contract tests (`scripts/test-image-contract.sh`), publishes
-     `registry.gitlab.com/gelatinous/os/work` (`sha-*`, `YYYYMMDD`, `latest`)
-     on `main`/scheduled pipelines (MR pipelines validate without pushing), and
-     signs + verifies pushed digests keylessly with Cosign OIDC
-     (`id_tokens: SIGSTORE_ID_TOKEN`, `cgr.dev/chainguard/cosign`).
+4. **Milestone 3A — `work`-only CI, contract tests, Cosign OIDC, and Renovate [Complete, migrated to GitHub Actions]:**
+   - `.github/workflows/build.yml` runs `scripts/check-static.sh`
+     (`bash -n`, `check-pins.sh`, JSON/TOML/INI/digest & action SHA validation,
+     Renovate regex smoke tests), builds `work` via `podman`
+     (`scripts/ci-build-work.sh` + `bootc container lint --fatal-warnings`),
+     executes pre-push container contract tests
+     (`scripts/test-image-contract.sh`), publishes `ghcr.io/kll/glos/work`
+     (`sha-*`, `YYYYMMDD`, `latest`) on `main`/scheduled runs (PR runs validate
+     without pushing), and signs + verifies pushed digests keylessly with
+     Cosign OIDC (`id-token: write`, `sigstore/cosign-installer`).
    - **`gaming` / `gaming-nvidia` / `Containerfile.kernel` CI deferment:**
-     Kept out of `.gitlab-ci.yml` for now (while keeping local
+     Kept out of `.github/workflows/build.yml` for now (while keeping local
      `just build-kernel-cache`, `just build gaming`, and
      `just build gaming-nvidia` intact). Re-enable CI builds for the gaming
      flavors once upstream prebuilt OGC Fedora RPMs
@@ -294,10 +296,10 @@ flowchart LR
      `fs-verity` partial-folio fix (`dcf8811f63af`, expected in Linux `7.4+` /
      `7.4.1-ogc*` or an upstream `7.3.x` backport), eliminating the need to
      compile OGC from source in SaaS CI.
-   - `renovate.json` configures Mend Renovate (hosted GitLab.com app) to group
+   - `renovate.json` configures Mend Renovate (GitHub App) to group
      `BASE_IMAGE` (synced across `Containerfile` and `Containerfile.kernel`),
      `BREW_IMAGE`, and `COMMON_IMAGE` daily, track `UUPD_VERSION`/`UUPD_SHA256`
-     via `github-release-attachments`, and auto-merge green MRs (`automerge: true`,
+     via `github-release-attachments`, and auto-merge green PRs (`automerge: true`,
      `platformAutomerge: true`).
 5. **Milestone 3B — ADR-0001 install media, Ventoy UEFI hybrid ISO, TPM2 LUKS2, OEM `cosmic-initial-setup`, branding, & hardware validation [In Progress]:**
    - Base OS adds `cryptsetup`, `tpm2-tools`, `plymouth` (+ `plymouth-system-theme`,
@@ -499,7 +501,7 @@ Rationale:
   build or runtime defect.
 
 Explicit triggers to introduce a nested OCI package factory
-(`registry.gitlab.com/gelatinous/os/packages`) in Milestone 3 or later:
+(`ghcr.io/kll/glos/packages`) in Milestone 3 or later:
 1. Reproducible CI snapshots/mirror pinning and OIDC/Cosign verification of a
    fixed package set across multi-arch/multi-runner builds become necessary.
 2. We need to rebuild or patch COSMIC/gaming RPMs locally rather than consuming
@@ -607,7 +609,7 @@ Explicit triggers to introduce a nested OCI package factory
   `fsverity_verify_folio()` without the partial-folio fix (`dcf8811f63af`), and
   `OpenGamingCollective/kernel-packages`'s `fedora/kernel.spec` applies no btrfs
   fs-verity patch. Therefore `gaming` and `gaming-nvidia` remain local-only in
-  `.gitlab-ci.yml`.
+  `.github/workflows/build.yml`.
 - **OCI `packages` factory evaluation:** None of the three triggers above have
   fired (Hummingbird `.hum*` base packages remain intact across all installs,
   zero custom COSMIC RPM patches are required, and Fedora 44 SONAMEs align cleanly),
@@ -720,7 +722,7 @@ Explicit triggers to introduce a nested OCI package factory
 
 Still pending after Milestone 3B implementation:
 
-- Re-enabling `gaming` / `gaming-nvidia` in `.gitlab-ci.yml` once upstream
+- Re-enabling `gaming` / `gaming-nvidia` in `.github/workflows/build.yml` once upstream
   prebuilt OGC Fedora RPMs (`ghcr.io/opengamingcollective/kernel-packages-fedora`)
   ship `dcf8811f63af`.
 - Bare-metal hardware validation on physical NVIDIA Turing+ / AMD / Intel hardware

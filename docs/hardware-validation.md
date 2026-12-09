@@ -10,7 +10,7 @@ Build the desired flavor locally (or start directly from the CI-published `work`
 
 ```bash
 # With `just` (one command):
-just iso-from-registry   # fastest: wraps registry.gitlab.com/gelatinous/os/work:latest
+just iso-from-registry   # fastest: wraps ghcr.io/kll/glos/work:latest
 just iso                 # or build from local source
 
 # Local gaming / gaming-nvidia ISOs are not published by CI yet; pass an explicit

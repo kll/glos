@@ -37,7 +37,7 @@ labels = (info.get("Config") or {}).get("Labels") or {}
 exact = {
     "containers.bootc": "1",
     "io.gelatinous.flavor": flavor,
-    "org.opencontainers.image.source": "https://gitlab.com/gelatinous/os",
+    "org.opencontainers.image.source": "https://github.com/kll/glos",
 }
 for k, want in exact.items():
     got = labels.get(k)
@@ -368,7 +368,9 @@ want = {
     "PRETTY_NAME": f"Gelatinous OS ({variant})",
     "VARIANT_ID": flavor,
     "IMAGE_ID": f"gelatinous-{flavor}",
-    "HOME_URL": "https://gitlab.com/gelatinous/os",
+    "HOME_URL": "https://github.com/kll/glos",
+    "BUG_REPORT_URL": "https://github.com/kll/glos/issues",
+    "VENDOR_URL": "https://github.com/kll/glos",
     "DEFAULT_HOSTNAME": "gelatinous",
     "LOGO": "glos-logo",
     "ID": "hummingbird",

@@ -26,7 +26,7 @@ if ! podman image exists "${IMAGE_REF}"; then
 fi
 
 flavor_label="$(podman inspect "${IMAGE_REF}" --format '{{ index .Config.Labels "io.gelatinous.flavor" }}' || true)"
-TARGET_IMGREF="${TARGET_IMGREF:-registry.gitlab.com/gelatinous/os/${flavor_label:-cosmic}:dev}"
+TARGET_IMGREF="${TARGET_IMGREF:-ghcr.io/kll/glos/${flavor_label:-cosmic}:dev}"
 
 mkdir -p "${OUT_DIR}"
 OUT_DIR_ABS="$(realpath "${OUT_DIR}")"

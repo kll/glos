@@ -55,4 +55,4 @@ COPY --from=builder /cache-out /gelatinous-cache
 
 LABEL org.opencontainers.image.title="Gelatinous OS Kernel Cache"
 LABEL org.opencontainers.image.description="Prebuilt OGC kernel and NVIDIA open kernel modules for Gelatinous OS gaming images"
-LABEL org.opencontainers.image.source="https://gitlab.com/gelatinous/os"
+LABEL org.opencontainers.image.source="https://github.com/kll/glos"

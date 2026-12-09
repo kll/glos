@@ -50,10 +50,10 @@ updates = {
     "VARIANT": variant,
     "VARIANT_ID": flavor,
     "IMAGE_ID": f"gelatinous-{flavor}",
-    "HOME_URL": "https://gitlab.com/gelatinous/os",
-    "BUG_REPORT_URL": "https://gitlab.com/gelatinous/os/-/issues",
+    "HOME_URL": "https://github.com/kll/glos",
+    "BUG_REPORT_URL": "https://github.com/kll/glos/issues",
     "VENDOR_NAME": "Gelatinous OS",
-    "VENDOR_URL": "https://gitlab.com/gelatinous/os",
+    "VENDOR_URL": "https://github.com/kll/glos",
     "DEFAULT_HOSTNAME": "gelatinous",
     "LOGO": "glos-logo",
 }

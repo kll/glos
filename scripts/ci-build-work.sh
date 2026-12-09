@@ -17,8 +17,8 @@ cleanup() {
     if [[ -n "${DIGEST_DIR}" && -d "${DIGEST_DIR}" ]]; then
         rm -rf "${DIGEST_DIR}" >/dev/null 2>&1 || true
     fi
-    if [[ "${LOGGED_IN}" -eq 1 && -n "${CI_REGISTRY:-}" ]]; then
-        podman logout "${CI_REGISTRY}" >/dev/null 2>&1 || true
+    if [[ "${LOGGED_IN}" -eq 1 && -n "${IMAGE_REGISTRY:-}" ]]; then
+        podman logout "${IMAGE_REGISTRY}" >/dev/null 2>&1 || true
     fi
     return "${rc}"
 }
@@ -36,7 +36,7 @@ df -h || true
 podman --version
 
 # Auto-detect the best working Podman storage driver in CI containers without modifying local dev hosts.
-if [[ -z "${STORAGE_DRIVER:-}" ]] && { [[ "${CI_CONFIGURE_STORAGE:-0}" == "1" ]] || { [[ -n "${GITLAB_CI:-}" ]] && [[ "$(id -u)" -eq 0 ]]; }; }; then
+if [[ -z "${STORAGE_DRIVER:-}" ]] && { [[ "${CI_CONFIGURE_STORAGE:-0}" == "1" ]] || { [[ -n "${GITHUB_ACTIONS:-}" ]] && [[ "$(id -u)" -eq 0 ]]; }; }; then
     mkdir -p /var/lib/containers /etc/containers
     fs_type="$(stat -f -c '%T' /var/lib/containers 2>/dev/null || echo unknown)"
     chosen_driver=""
@@ -109,10 +109,23 @@ fi
 
 PUBLISH="${PUBLISH:-0}"
 BUILD_DATE="$(date -u +%Y%m%d)"
-SHORT_SHA="${CI_COMMIT_SHORT_SHA:-$(git rev-parse --short=8 HEAD 2>/dev/null || echo dev)}"
-SHA_HEAD="${CI_COMMIT_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
+SHA_HEAD="${COMMIT_SHA:-${GITHUB_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}}"
+if [[ -n "${COMMIT_SHORT_SHA:-}" ]]; then
+    SHORT_SHA="${COMMIT_SHORT_SHA}"
+elif [[ -n "${SHA_HEAD}" && "${SHA_HEAD}" != "unknown" && ${#SHA_HEAD} -ge 8 ]]; then
+    SHORT_SHA="${SHA_HEAD:0:8}"
+else
+    SHORT_SHA="$(git rev-parse --short=8 HEAD 2>/dev/null || echo dev)"
+fi
 VERSION="work-${BUILD_DATE}-${SHORT_SHA}"
-WORK_REPO="${CI_REGISTRY_IMAGE:-localhost/gelatinous}/work"
+IMAGE_REGISTRY="${IMAGE_REGISTRY:-ghcr.io}"
+IMAGE_NAMESPACE="${IMAGE_NAMESPACE:-kll/glos}"
+IMAGE_REGISTRY_USER="${IMAGE_REGISTRY_USER:-${GITHUB_ACTOR:-}}"
+IMAGE_REGISTRY_PASSWORD="${IMAGE_REGISTRY_PASSWORD:-${GITHUB_TOKEN:-}}"
+WORK_REPO="${WORK_REPO:-${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/work}"
+CI_OUT_DIR="${CI_OUT_DIR:-${REPO_ROOT}}"
+mkdir -p "${CI_OUT_DIR}"
+OUT_FILE="${CI_OUT_DIR}/work-image.env"
 
 if [[ "${PUBLISH}" == "1" ]]; then
     IMAGE_NAME="${WORK_REPO}"
@@ -136,17 +149,17 @@ df -h /var/lib/containers || true
 ./scripts/test-image-contract.sh work "${PRIMARY_REF}"
 
 if [[ "${PUBLISH}" == "1" ]]; then
-    : "${CI_REGISTRY:?CI_REGISTRY must be set when PUBLISH=1}"
-    : "${CI_REGISTRY_USER:?CI_REGISTRY_USER must be set when PUBLISH=1}"
-    : "${CI_REGISTRY_PASSWORD:?CI_REGISTRY_PASSWORD must be set when PUBLISH=1}"
-    : "${CI_REGISTRY_IMAGE:?CI_REGISTRY_IMAGE must be set when PUBLISH=1}"
+    : "${IMAGE_REGISTRY:?IMAGE_REGISTRY must be set when PUBLISH=1}"
+    : "${IMAGE_REGISTRY_USER:?IMAGE_REGISTRY_USER must be set when PUBLISH=1}"
+    : "${IMAGE_REGISTRY_PASSWORD:?IMAGE_REGISTRY_PASSWORD must be set when PUBLISH=1}"
+    : "${WORK_REPO:?WORK_REPO must be set when PUBLISH=1}"
 
     DIGEST_DIR="$(mktemp -d)"
     sha_digest_file="${DIGEST_DIR}/sha.digest"
     date_digest_file="${DIGEST_DIR}/date.digest"
     latest_digest_file="${DIGEST_DIR}/latest.digest"
 
-    printf '%s' "${CI_REGISTRY_PASSWORD}" | podman login "${CI_REGISTRY}" -u "${CI_REGISTRY_USER}" --password-stdin
+    printf '%s' "${IMAGE_REGISTRY_PASSWORD}" | podman login "${IMAGE_REGISTRY}" -u "${IMAGE_REGISTRY_USER}" --password-stdin
     LOGGED_IN=1
 
     podman push --digestfile="${sha_digest_file}" "${PRIMARY_REF}"
@@ -175,15 +188,17 @@ if [[ "${PUBLISH}" == "1" ]]; then
         exit 1
     fi
 
-    cat > "${REPO_ROOT}/work-image.env" <<EOF
+    cat > "${OUT_FILE}" <<EOF
 WORK_IMAGE_REPO=${WORK_REPO}
 WORK_IMAGE_DIGEST=${sha_digest}
 WORK_IMAGE_REF=${WORK_REPO}@${sha_digest}
 WORK_IMAGE_SHA_TAG=${IMAGE_TAG}
 WORK_IMAGE_DATE_TAG=${BUILD_DATE}
 EOF
+    chmod 0644 "${OUT_FILE}"
     echo "Published ${WORK_REPO} tags (${IMAGE_TAG}, ${BUILD_DATE}, latest) -> ${sha_digest}"
 else
-    : > "${REPO_ROOT}/work-image.env"
+    : > "${OUT_FILE}"
+    chmod 0644 "${OUT_FILE}"
     echo "Validation-only CI build completed for ${PRIMARY_REF} (PUBLISH=${PUBLISH}; push skipped)."
 fi

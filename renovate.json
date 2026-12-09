@@ -2,7 +2,8 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended",
-    "docker:pinDigests"
+    "docker:pinDigests",
+    "helpers:pinGitHubActionDigests"
   ],
   "timezone": "UTC",
   "dependencyDashboard": true,
@@ -12,7 +13,7 @@
   "automergeType": "pr",
   "enabledManagers": [
     "dockerfile",
-    "gitlabci",
+    "github-actions",
     "custom.regex"
   ],
   "customManagers": [
@@ -28,6 +29,17 @@
       "depNameTemplate": "ublue-os/uupd",
       "datasourceTemplate": "github-release-attachments",
       "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "Track digest-pinned container images declared in GitHub Actions workflow env blocks.",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/.*\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "^\\s+[A-Z0-9_]*_IMAGE:\\s*(?<depName>[^\\s:@]+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[a-f0-9]{64})\\s*$"
+      ],
+      "datasourceTemplate": "docker"
     }
   ],
   "packageRules": [
@@ -78,11 +90,15 @@
       "automerge": true
     },
     {
-      "description": "Group GitLab CI helper images weekly for manual review.",
+      "description": "Group GitHub Actions and CI helper images weekly for manual review.",
       "matchManagers": [
-        "gitlabci"
+        "github-actions",
+        "custom.regex"
       ],
-      "groupName": "GitLab CI helper images",
+      "matchFileNames": [
+        ".github/workflows/**"
+      ],
+      "groupName": "GitHub Actions and CI helper images",
       "schedule": [
         "before 6am on monday"
       ],
@@ -108,7 +124,7 @@
       "enabled": false
     },
     {
-      "description": "Refresh iso/raw/Containerfile Fedora 44 builder digest weekly for manual review (not built in GitLab CI).",
+      "description": "Refresh iso/raw/Containerfile Fedora 44 builder digest weekly for manual review (not built in GitHub Actions).",
       "matchManagers": [
         "dockerfile"
       ],

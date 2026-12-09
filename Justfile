@@ -57,9 +57,9 @@ iso flavor="work":
     ./iso/raw/build-iso.sh "{{ image_name }}-{{ flavor }}-installer:{{ tag }}" "output/iso/gelatinous-{{ flavor }}-installer.iso"
 
 iso-from-registry flavor="work" remote_tag="latest":
-    podman pull "registry.gitlab.com/gelatinous/os/{{ flavor }}:{{ remote_tag }}"
-    SOURCE_IMAGE="registry.gitlab.com/gelatinous/os/{{ flavor }}:{{ remote_tag }}" ./iso/raw/build-installer-image.sh "{{ flavor }}" "{{ tag }}"
-    TARGET_IMGREF="registry.gitlab.com/gelatinous/os/{{ flavor }}:{{ remote_tag }}" ./iso/raw/build-iso.sh "{{ image_name }}-{{ flavor }}-installer:{{ tag }}" "output/iso/gelatinous-{{ flavor }}-installer.iso"
+    podman pull "ghcr.io/kll/glos/{{ flavor }}:{{ remote_tag }}"
+    SOURCE_IMAGE="ghcr.io/kll/glos/{{ flavor }}:{{ remote_tag }}" ./iso/raw/build-installer-image.sh "{{ flavor }}" "{{ tag }}"
+    TARGET_IMGREF="ghcr.io/kll/glos/{{ flavor }}:{{ remote_tag }}" ./iso/raw/build-iso.sh "{{ image_name }}-{{ flavor }}-installer:{{ tag }}" "output/iso/gelatinous-{{ flavor }}-installer.iso"
 
 verify-installer disk="output/iso/gelatinous-work-installer-debug.raw":
     ./scripts/verify-installer-e2e.sh "{{ disk }}"

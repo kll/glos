@@ -133,47 +133,50 @@ def strip_yaml_comment(line: str) -> str:
                 return line[:idx]
     return line
 
-ci_path = root / ".gitlab-ci.yml"
-if not ci_path.is_file():
-    sys.exit(f"ERROR: missing {ci_path}")
-ci_lines = ci_path.read_text(encoding="utf-8").splitlines()
-ci_images = []
-i = 0
-while i < len(ci_lines):
-    cleaned = strip_yaml_comment(ci_lines[i]).rstrip()
-    m = re.match(r"^(\s*)image:\s*(.*)$", cleaned)
-    if m:
-        indent = len(m.group(1))
-        val = m.group(2).strip().strip("'\"")
-        if val:
-            ci_images.append((i + 1, val))
-        else:
-            found_name = False
-            j = i + 1
-            while j < len(ci_lines):
-                sub = strip_yaml_comment(ci_lines[j]).rstrip()
-                if not sub.strip():
-                    j += 1
-                    continue
-                sub_indent = len(sub) - len(sub.lstrip(" "))
-                if sub_indent <= indent:
-                    break
-                nm = re.match(r"^\s*name:\s*(.+)$", sub)
-                if nm:
-                    ci_images.append((j + 1, nm.group(1).strip().strip("'\"")))
-                    found_name = True
-                    break
-                j += 1
-            if not found_name:
-                sys.exit(f"ERROR: .gitlab-ci.yml:{i + 1} image block missing 'name:'")
-    i += 1
+workflows_dir = root / ".github" / "workflows"
+if not workflows_dir.is_dir():
+    sys.exit(f"ERROR: missing {workflows_dir}")
+workflow_files = sorted(list(workflows_dir.glob("*.yml")) + list(workflows_dir.glob("*.yaml")))
+if not workflow_files:
+    sys.exit(f"ERROR: no workflow YAML files found under {workflows_dir}")
 
-if not ci_images:
-    sys.exit("ERROR: no pinned job images found in .gitlab-ci.yml")
-for lineno, ref in ci_images:
-    if not digest_re.search(ref):
-        sys.exit(f"ERROR: .gitlab-ci.yml:{lineno} image '{ref}' is not pinned by @sha256:<64-hex>")
-print(f"Digest pin checks passed for Containerfile, Containerfile.kernel, and {len(ci_images)} CI image(s).")
+action_sha_re = re.compile(r"@[a-f0-9]{40}$")
+uses_re = re.compile(r"^\s*(?:-\s*)?uses:\s*(.+)$")
+wf_img_re = re.compile(r"^\s*(?:image|[A-Z0-9_]*_IMAGE):\s*(.+)$")
+wf_actions = []
+wf_images = []
+
+for wf_path in workflow_files:
+    for lineno, raw_line in enumerate(wf_path.read_text(encoding="utf-8").splitlines(), start=1):
+        cleaned = strip_yaml_comment(raw_line).rstrip()
+        um = uses_re.match(cleaned)
+        if um:
+            ref = um.group(1).strip().strip("'\"")
+            if ref.startswith("./"):
+                continue
+            if ref.startswith("docker://"):
+                if not digest_re.search(ref):
+                    sys.exit(f"ERROR: {wf_path}:{lineno} docker uses '{ref}' is not pinned by @sha256:<64-hex>")
+            elif not action_sha_re.search(ref):
+                sys.exit(f"ERROR: {wf_path}:{lineno} action '{ref}' is not pinned to a 40-hex commit SHA")
+            wf_actions.append((wf_path.name, lineno, ref))
+            continue
+
+        im = wf_img_re.match(cleaned)
+        if im:
+            ref = im.group(1).strip().strip("'\"")
+            if not digest_re.search(ref):
+                sys.exit(f"ERROR: {wf_path}:{lineno} image '{ref}' is not pinned by @sha256:<64-hex>")
+            wf_images.append((wf_path.name, lineno, ref))
+
+if not wf_actions:
+    sys.exit(f"ERROR: no pinned GitHub Actions found under {workflows_dir}")
+if not wf_images:
+    sys.exit(f"ERROR: no pinned workflow container images found under {workflows_dir}")
+print(
+    f"Digest pin checks passed for Containerfile, Containerfile.kernel, "
+    f"{len(wf_actions)} workflow action(s), and {len(wf_images)} workflow image(s)."
+)
 
 renovate = json.loads((root / "renovate.json").read_text(encoding="utf-8"))
 uupd_mgr = next(
@@ -201,6 +204,38 @@ for pattern in uupd_mgr.get("matchStrings", []):
 
 if not uupd_matched:
     sys.exit("ERROR: renovate.json customManagers regex did not match Containerfile UUPD_VERSION/UUPD_SHA256")
+
+docker_wf_mgr = next(
+    (m for m in renovate.get("customManagers", []) if m.get("datasourceTemplate") == "docker"),
+    None,
+)
+if docker_wf_mgr is None:
+    sys.exit("ERROR: renovate.json missing customManagers entry for GitHub Actions workflow docker images")
+
+build_wf_path = workflows_dir / "build.yml"
+if not build_wf_path.is_file():
+    sys.exit(f"ERROR: missing expected workflow {build_wf_path}")
+build_wf_text = build_wf_path.read_text(encoding="utf-8")
+podman_matched = False
+for pattern in docker_wf_mgr.get("matchStrings", []):
+    py_pattern = re.sub(r"\(\?<([A-Za-z_][A-Za-z0-9_]*)>", r"(?P<\1>", pattern)
+    m = re.search(py_pattern, build_wf_text, re.MULTILINE)
+    if m:
+        dep = m.groupdict().get("depName", "")
+        ver = m.groupdict().get("currentValue", "")
+        dig = m.groupdict().get("currentDigest", "")
+        if dep != "quay.io/podman/stable":
+            sys.exit(f"ERROR: renovate workflow docker regex captured unexpected depName='{dep}'")
+        if not ver:
+            sys.exit("ERROR: renovate workflow docker regex captured empty currentValue")
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", dig):
+            sys.exit(f"ERROR: renovate workflow docker regex captured unexpected currentDigest='{dig}'")
+        print(f"Renovate customManager smoke test passed for {dep}:{ver} ({dig[:19]}...).")
+        podman_matched = True
+        break
+
+if not podman_matched:
+    sys.exit("ERROR: renovate.json customManagers workflow docker regex did not match PODMAN_IMAGE in build.yml")
 
 package_rules = renovate.get("packageRules", [])
 for idx, rule in enumerate(package_rules):

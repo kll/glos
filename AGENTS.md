@@ -3,7 +3,7 @@
 - This repo builds custom **COSMIC** `bootc` OS images on top of **Fedora Hummingbird** (`quay.io/hummingbird-community/os-minimal`), modeled on Project Bluefin's Utahraptor (`projectbluefin/utah`).
 - Read `docs/design.md` before making architectural decisions.
 - **No BlueBuild, no BuildStream, no GNOME Shell.** Images are built with plain `Containerfile`s, RPMs, and `bootc`.
-- **GitLab-native:** Use `.gitlab-ci.yml`, GitLab Container Registry (`registry.gitlab.com/...`), and GitLab CI OIDC/Cosign — not GitHub Actions or `ghcr.io` (except when consuming upstream images like `ghcr.io/ublue-os/brew` or `ghcr.io/projectbluefin/common`).
+- **GitHub-native:** Use `.github/workflows/`, GitHub Container Registry (`ghcr.io/kll/glos/...`), and GitHub Actions OIDC/Cosign — not GitLab CI or `registry.gitlab.com`. Pin GitHub Actions by full 40-hex commit SHA and container images by `@sha256:` digest.
 - Keep `main` scoped to the current milestone in `docs/design.md`; do not split out a separate package-factory repo or kernel cache until the base COSMIC image builds and boots cleanly.
 
 # Build & Layer Discipline
@@ -25,6 +25,6 @@
 - Fedora Hummingbird and `projectbluefin/utah` are pre-alpha and move fast. Verify current `projectbluefin/utah`, Hummingbird, `bootc`, and COSMIC packaging conventions against upstream before assuming from memory.
 - Prefer short inline comments in `Containerfile`, `Justfile`, and scripts to explain non-obvious workarounds or upstream issues. Only add standalone docs in `docs/` when a topic needs longer explanation.
 
-# Git & Merge Requests
+# Git & Pull Requests
 
-- Before the first `git push` or opening an MR, check `git branch --show-current`. If the branch still has a generic or exploratory auto-generated name (e.g., from an initial planning prompt) that does not describe the actual changes, rename it locally (`git branch -m <old> <new>`) to a short, descriptive slug (such as `t3/milestone-2a`) before pushing or creating the MR.
+- Before the first `git push` or opening a PR, check `git branch --show-current`. If the branch still has a generic or exploratory auto-generated name (e.g., from an initial planning prompt) that does not describe the actual changes, rename it locally (`git branch -m <old> <new>`) to a short, descriptive slug (such as `t3/milestone-2a`) before pushing or creating the PR.

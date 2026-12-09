@@ -76,7 +76,7 @@ RUN --mount=type=bind,source=scripts/configure-branding.sh,target=/tmp/configure
 
 LABEL org.opencontainers.image.title="Gelatinous OS (COSMIC Work)"
 LABEL org.opencontainers.image.description="Hardened COSMIC desktop bootc image on Fedora Hummingbird"
-LABEL org.opencontainers.image.source="https://gitlab.com/gelatinous/os"
+LABEL org.opencontainers.image.source="https://github.com/kll/glos"
 LABEL org.opencontainers.image.version="${VERSION}"
 LABEL org.opencontainers.image.revision="${SHA_HEAD}"
 LABEL org.opencontainers.image.created="${IMAGE_CREATED}"
@@ -145,7 +145,7 @@ RUN --mount=type=bind,source=scripts/configure-branding.sh,target=/tmp/configure
 
 LABEL org.opencontainers.image.title="Gelatinous OS (COSMIC Gaming)"
 LABEL org.opencontainers.image.description="COSMIC gaming bootc image with OGC kernel and isolated native Steam"
-LABEL org.opencontainers.image.source="https://gitlab.com/gelatinous/os"
+LABEL org.opencontainers.image.source="https://github.com/kll/glos"
 LABEL org.opencontainers.image.version="${VERSION}"
 LABEL org.opencontainers.image.revision="${SHA_HEAD}"
 LABEL org.opencontainers.image.created="${IMAGE_CREATED}"
@@ -191,7 +191,7 @@ RUN --mount=type=bind,source=scripts/configure-branding.sh,target=/tmp/configure
 
 LABEL org.opencontainers.image.title="Gelatinous OS (COSMIC Gaming NVIDIA)"
 LABEL org.opencontainers.image.description="COSMIC gaming bootc image with OGC kernel, Steam, and NVIDIA open drivers"
-LABEL org.opencontainers.image.source="https://gitlab.com/gelatinous/os"
+LABEL org.opencontainers.image.source="https://github.com/kll/glos"
 LABEL org.opencontainers.image.version="${VERSION}"
 LABEL org.opencontainers.image.revision="${SHA_HEAD}"
 LABEL org.opencontainers.image.created="${IMAGE_CREATED}"
