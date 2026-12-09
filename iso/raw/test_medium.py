@@ -20,13 +20,26 @@ class MediumTests(unittest.TestCase):
         self.assertEqual(lines[0], "label: gpt")
         self.assertEqual(len(lines), 5)
         self.assertIn('name="BIOS-BOOT"', lines[1])
+        self.assertTrue(lines[1].startswith("size=1MiB, "))
         self.assertIn('name="EFI-SYSTEM"', lines[2])
-        self.assertIn("size=1GiB", lines[2])
+        self.assertTrue(lines[2].startswith("size=1GiB, "))
         self.assertIn('name="boot"', lines[3])
-        self.assertIn("size=2GiB", lines[3])
+        self.assertTrue(lines[3].startswith("size=2GiB, "))
         self.assertIn('name="root"', lines[4])
         self.assertNotIn("size=", lines[4])
         self.assertEqual(medium.INSTALL_KARGS, ("rhgb", "quiet"))
+
+        fixed_mib = 0
+        for _, _, size in medium.LAYOUT:
+            if size is None:
+                continue
+            if size.endswith("MiB"):
+                fixed_mib += int(size[:-3])
+            elif size.endswith("GiB"):
+                fixed_mib += int(size[:-3]) * 1024
+            else:
+                self.fail(f"expected MiB/GiB size aligned to 1 MiB, got {size!r}")
+        self.assertEqual(fixed_mib, 1 + 1024 + 2048)
 
     def test_live_entry_rewrites_title_version_and_options(self):
         entry = (
@@ -66,8 +79,9 @@ class MediumTests(unittest.TestCase):
                 "sectorsize": 512,
                 "partitions": [
                     {"node": "/dev/vda1", "start": 2048, "size": 2048},
-                    {"node": "/dev/vda2", "start": 4096, "size": 1048576},
-                    {"node": "/dev/vda4", "start": 3149824, "size": 20971520},
+                    {"node": "/dev/vda2", "start": 4096, "size": 2097152},
+                    {"node": "/dev/vda3", "start": 2101248, "size": 4194304},
+                    {"node": "/dev/vda4", "start": 6295552, "size": 44034048},
                 ],
             }
         }
@@ -75,7 +89,7 @@ class MediumTests(unittest.TestCase):
         self.assertEqual(partno, 4)
         # 5 GiB + 1 byte rounds up to 5121 MiB = 5121 * 2048 sectors.
         self.assertEqual(sectors, 5121 * 2048)
-        self.assertEqual(img_bytes, (3149824 + sectors) * 512 + medium.GPT_TAIL_BYTES)
+        self.assertEqual(img_bytes, (6295552 + sectors) * 512 + medium.GPT_TAIL_BYTES)
 
         with self.assertRaises(ValueError):
             medium.shrink_plan(table, 0)
@@ -88,11 +102,11 @@ class MediumTests(unittest.TestCase):
             "first-lba: 34\n"
             "last-lba: 50331614\n"
             "/dev/vda1 : start=        2048, size=        2048, type=21686148-6449-6E6F-744E-656564454649\n"
-            "/dev/vda4 : start=     3149824, size=    20971520, type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709\n"
+            "/dev/vda4 : start=     6295552, size=    44034048, type=4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709\n"
         )
         out = medium.shrunk_dump(dump, 4, 10487808)
         self.assertNotIn("last-lba:", out)
-        self.assertIn("/dev/vda4 : start=     3149824, size=    10487808,", out)
+        self.assertIn("/dev/vda4 : start=     6295552, size=    10487808,", out)
         with self.assertRaises(ValueError):
             medium.shrunk_dump(dump, 9, 100)
 
