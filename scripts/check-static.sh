@@ -22,9 +22,6 @@ for script in "${scripts[@]}"; do
 done
 echo "bash -n passed for ${#scripts[@]} script(s)."
 
-./scripts/check-pins.sh
-echo "Containerfile/Containerfile.kernel pin sync passed."
-
 python3 -m py_compile iso/raw/medium.py iso/raw/test_medium.py
 python3 -m unittest discover -s iso/raw -p 'test_*.py'
 echo "iso/raw/medium.py unit tests passed."
@@ -75,27 +72,48 @@ commit_re = re.compile(r"^[0-9a-f]{40}$")
 arg_ref_re = re.compile(r"^ARG\s+(SYSTEMD_REF|GS_REF|BP_REF)=(.+)$", re.MULTILINE)
 oo7_ref_re = re.compile(r"^ARG\s+OO7_REF=(.+)$", re.MULTILINE)
 fedora_builder_re = re.compile(r"^registry\.fedoraproject\.org/fedora:([0-9]+)@sha256:[a-f0-9]{64}$")
+akmods_re = re.compile(r"^ghcr\.io/ublue-os/akmods:ogc-([0-9]+)@sha256:[a-f0-9]{64}$")
+akmods_nvidia_re = re.compile(r"^ghcr\.io/ublue-os/akmods-nvidia-open:ogc-([0-9]+)@sha256:[a-f0-9]{64}$")
+nv_ver_re = re.compile(r"^ARG\s+NVIDIA_DRIVER_VERSION=([0-9]+\.[0-9]+(?:\.[0-9]+)?)$", re.MULTILINE)
+nv_sha_re = re.compile(r"^ARG\s+NVIDIA_RUN_SHA256=([a-f0-9]{64})$", re.MULTILINE)
 fedora_repo_re = re.compile(r"packages/fedora-([0-9]+)\.repo")
 
 fedora_repo_versions: set[str] = set()
 builder_ver: str | None = None
+akmods_ver: str | None = None
+akmods_nvidia_ver: str | None = None
 
-for cfile in (root / "Containerfile", root / "Containerfile.kernel", root / "iso" / "raw" / "Containerfile"):
+for cfile in (root / "Containerfile", root / "iso" / "raw" / "Containerfile"):
     text = cfile.read_text(encoding="utf-8")
     matches = arg_img_re.findall(text)
     if not matches:
         sys.exit(f"ERROR: no ARG *_IMAGE entries found in {cfile}")
     for name, val in matches:
         val = val.strip()
-        if name in ("KERNEL_CACHE_IMAGE", "SOURCE_IMAGE") and val.startswith("invalid.invalid/"):
+        if name == "SOURCE_IMAGE" and val.startswith("invalid.invalid/"):
             continue
         if not digest_re.search(val):
             sys.exit(f"ERROR: {cfile} ARG {name}='{val}' is not pinned by @sha256:<64-hex>")
     if cfile == root / "Containerfile":
+        arg_map = {k: v.strip() for k, v in matches}
         oo7_match = oo7_ref_re.search(text)
         oo7_val = oo7_match.group(1).strip() if oo7_match else ""
         if not commit_re.fullmatch(oo7_val):
             sys.exit(f"ERROR: {cfile} ARG OO7_REF='{oo7_val}' is not pinned to a 40-hex commit SHA")
+        ak_val = arg_map.get("AKMODS_IMAGE", "")
+        am = akmods_re.fullmatch(ak_val)
+        if not am:
+            sys.exit(f"ERROR: {cfile} ARG AKMODS_IMAGE='{ak_val}' must pin ghcr.io/ublue-os/akmods:ogc-<N>@sha256:<64-hex>")
+        akmods_ver = am.group(1)
+        ak_nv_val = arg_map.get("AKMODS_NVIDIA_IMAGE", "")
+        anm = akmods_nvidia_re.fullmatch(ak_nv_val)
+        if not anm:
+            sys.exit(f"ERROR: {cfile} ARG AKMODS_NVIDIA_IMAGE='{ak_nv_val}' must pin ghcr.io/ublue-os/akmods-nvidia-open:ogc-<N>@sha256:<64-hex>")
+        akmods_nvidia_ver = anm.group(1)
+        if not nv_ver_re.search(text):
+            sys.exit(f"ERROR: {cfile} missing valid ARG NVIDIA_DRIVER_VERSION")
+        if not nv_sha_re.search(text):
+            sys.exit(f"ERROR: {cfile} missing valid 64-hex ARG NVIDIA_RUN_SHA256")
     if cfile in (root / "Containerfile", root / "iso" / "raw" / "Containerfile"):
         repo_vers = set(fedora_repo_re.findall(text))
         if not repo_vers:
@@ -118,7 +136,12 @@ if len(fedora_repo_versions) != 1 or builder_ver not in fedora_repo_versions:
         f"ERROR: iso/raw/Containerfile BUILDER_IMAGE Fedora version ({builder_ver}) "
         f"does not match mounted repo versions ({sorted(fedora_repo_versions)})"
     )
-print(f"Installer builder Fedora version check passed (fedora:{builder_ver} matches packages/fedora-{builder_ver}.repo).")
+if akmods_ver not in fedora_repo_versions or akmods_nvidia_ver not in fedora_repo_versions:
+    sys.exit(
+        f"ERROR: Containerfile AKMODS_IMAGE (ogc-{akmods_ver}) / AKMODS_NVIDIA_IMAGE (ogc-{akmods_nvidia_ver}) "
+        f"must match mounted repo versions ({sorted(fedora_repo_versions)})"
+    )
+print(f"Fedora version alignment passed (fedora:{builder_ver} and ogc-{akmods_ver} match packages/fedora-{builder_ver}.repo).")
 
 def strip_yaml_comment(line: str) -> str:
     in_single = False
@@ -174,7 +197,7 @@ if not wf_actions:
 if not wf_images:
     sys.exit(f"ERROR: no pinned workflow container images found under {workflows_dir}")
 print(
-    f"Digest pin checks passed for Containerfile, Containerfile.kernel, "
+    f"Digest pin checks passed for Containerfile, iso/raw/Containerfile, "
     f"{len(wf_actions)} workflow action(s), and {len(wf_images)} workflow image(s)."
 )
 
@@ -253,6 +276,19 @@ has_fedora_builder_guard = any(
 if not has_fedora_builder_guard:
     sys.exit("ERROR: renovate.json missing disabled major-update guard for iso/raw/Containerfile registry.fedoraproject.org/fedora")
 print("Renovate Fedora builder major-bump guard check passed.")
+
+has_akmods_group = any(
+    "dockerfile" in rule.get("matchManagers", [])
+    and "Containerfile" in rule.get("matchFileNames", [])
+    and "ghcr.io/ublue-os/akmods" in rule.get("matchPackageNames", [])
+    and "ghcr.io/ublue-os/akmods-nvidia-open" in rule.get("matchPackageNames", [])
+    and bool(rule.get("groupName"))
+    and rule.get("pinDigests") is True
+    for rule in package_rules
+)
+if not has_akmods_group:
+    sys.exit("ERROR: renovate.json missing grouped rule for ghcr.io/ublue-os/akmods and ghcr.io/ublue-os/akmods-nvidia-open")
+print("Renovate OGC akmods group rule check passed.")
 PY
 
 echo "All static checks passed."

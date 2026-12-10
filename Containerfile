@@ -1,8 +1,8 @@
 ARG BASE_IMAGE=quay.io/hummingbird-community/os-minimal:latest@sha256:a5636478c543d300fb760120751502fcb8cb57dcb29f03f8f810ea5e23daf57d
 ARG BREW_IMAGE=ghcr.io/ublue-os/brew:latest@sha256:24e334c634da33caac0b4e740780477195a1ef23651810edd89e3da3a519cd75
 ARG COMMON_IMAGE=ghcr.io/projectbluefin/common:latest@sha256:e9655af35523a3ab1c715fca7b753f3fc2d278d6c12611dadd2579dd2582d663
-# Fail loudly if gaming/gaming-nvidia are built directly without passing KERNEL_CACHE_IMAGE.
-ARG KERNEL_CACHE_IMAGE=invalid.invalid/must-pass-kernel-cache-image:unset
+ARG AKMODS_IMAGE=ghcr.io/ublue-os/akmods:ogc-44@sha256:05f8be60273256926802cc8623f1666a4561568b2fe7f3bdc4f06cafe39bb5bc
+ARG AKMODS_NVIDIA_IMAGE=ghcr.io/ublue-os/akmods-nvidia-open:ogc-44@sha256:48e67f8a7d21303883ac0de9fb0be6136cf0350f5a7e127570ccce4f2052012d
 
 FROM ${BREW_IMAGE} AS brew
 FROM ${COMMON_IMAGE} AS common
@@ -50,7 +50,7 @@ COPY system_files/common/ /
 
 # ------------------------------------------------------------------------------
 # Flavor 1: work (signed Hummingbird/Fedora kernel + Secure Boot + hardening)
-# Kept ahead of kernel-cache so `podman build --target work` needs no local cache image.
+# Kept ahead of gaming/akmods stages so `podman build --target work` never pulls gaming images.
 # ------------------------------------------------------------------------------
 FROM base AS work
 
@@ -86,7 +86,7 @@ LABEL containers.bootc=1
 # ------------------------------------------------------------------------------
 # Gaming support stages (consumed only by gaming and gaming-nvidia targets)
 # ------------------------------------------------------------------------------
-FROM ${KERNEL_CACHE_IMAGE} AS kernel-cache
+FROM ${AKMODS_IMAGE} AS akmods
 
 FROM ${BASE_IMAGE} AS steam-runtime-i686
 ARG STEAM_DEB_VERSION=1.0.0.87
@@ -100,11 +100,8 @@ RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fed
 
 FROM base AS gaming-base
 
-# Swap Fedora/Hummingbird kernel for prebuilt OGC kernel from kernel-cache (cross-checked against kernel-cache.json).
-ARG OGC_KERNEL_TAG=v7.3.6-ogc2
-ARG OGC_KERNEL_COMMIT=7a3cc79a446d0defb3cdf502a2a4d0fefb029e07
-ARG OGC_LOCALVERSION=-ogc2
-RUN --mount=type=bind,from=kernel-cache,source=/gelatinous-cache,target=/tmp/gelatinous-cache,ro \
+# Swap Fedora/Hummingbird kernel for prebuilt OGC kernel RPMs from ublue-os/akmods.
+RUN --mount=type=bind,from=akmods,source=/kernel-rpms,target=/tmp/kernel-rpms,ro \
     --mount=type=bind,source=scripts/install-ogc-kernel.sh,target=/tmp/install-ogc-kernel.sh,ro \
     /tmp/install-ogc-kernel.sh
 
@@ -155,11 +152,13 @@ LABEL containers.bootc=1
 # ------------------------------------------------------------------------------
 # Flavor 3: gaming-nvidia (gaming + NVIDIA open modules, userspace, VA-API, container toolkit)
 # ------------------------------------------------------------------------------
+FROM ${AKMODS_NVIDIA_IMAGE} AS akmods-nvidia
+
 FROM gaming-base AS gaming-nvidia
 
-ARG NVIDIA_DRIVER_VERSION=620.73.04
-ARG NVIDIA_RUN_SHA256=b5f2e2d5da8435b32539304015b89bf7eb22fe0aec8cd6905b7a6e8a9f9b8f1b
-RUN --mount=type=bind,from=kernel-cache,source=/gelatinous-cache,target=/tmp/gelatinous-cache,ro \
+ARG NVIDIA_DRIVER_VERSION=620.85.02
+ARG NVIDIA_RUN_SHA256=7e4d8a1e690ca3d4b9bd5650d19450b864ef970eb4d0a8b3a74dfcb84395e534
+RUN --mount=type=bind,from=akmods-nvidia,source=/rpms/kmods,target=/tmp/akmods-kmods,ro \
     --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
     --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
     --mount=type=bind,source=packages/nvidia-container.repo,target=/etc/yum.repos.d/nvidia-container.repo,ro \
@@ -167,6 +166,7 @@ RUN --mount=type=bind,from=kernel-cache,source=/gelatinous-cache,target=/tmp/gel
     --mount=type=bind,source=packages/gaming-nvidia.toml,target=/tmp/gaming-nvidia.toml,ro \
     --mount=type=bind,source=scripts/install-nvidia.sh,target=/tmp/install-nvidia.sh,ro \
     --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
+    --mount=type=cache,id=gelatinous-nvidia-run,target=/var/cache/gelatinous-nvidia,sharing=locked \
     /tmp/install-nvidia.sh /tmp/gaming-nvidia.toml
 
 COPY system_files/gaming-nvidia/ /

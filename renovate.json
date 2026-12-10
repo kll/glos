@@ -46,7 +46,7 @@
   ],
   "packageRules": [
     {
-      "description": "Ignore placeholder KERNEL_CACHE_IMAGE (Containerfile) and SOURCE_IMAGE (iso/raw/Containerfile) defaults.",
+      "description": "Ignore placeholder SOURCE_IMAGE (iso/raw/Containerfile) default.",
       "matchManagers": [
         "dockerfile"
       ],
@@ -56,13 +56,12 @@
       "enabled": false
     },
     {
-      "description": "Keep Hummingbird base, Homebrew, and Bluefin common images digest-pinned and auto-merged daily once work CI passes; keep BASE_IMAGE synced across Containerfile and Containerfile.kernel.",
+      "description": "Keep Hummingbird base, Homebrew, and Bluefin common images digest-pinned and auto-merged daily once CI passes.",
       "matchManagers": [
         "dockerfile"
       ],
       "matchFileNames": [
-        "Containerfile",
-        "Containerfile.kernel"
+        "Containerfile"
       ],
       "matchPackageNames": [
         "quay.io/hummingbird-community/os-minimal",
@@ -75,6 +74,25 @@
       ],
       "pinDigests": true,
       "automerge": true
+    },
+    {
+      "description": "Group prebuilt OGC kernel and NVIDIA open akmods images weekly for manual review so NVIDIA_DRIVER_VERSION and NVIDIA_RUN_SHA256 can be updated in sync.",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchFileNames": [
+        "Containerfile"
+      ],
+      "matchPackageNames": [
+        "ghcr.io/ublue-os/akmods",
+        "ghcr.io/ublue-os/akmods-nvidia-open"
+      ],
+      "groupName": "OGC kernel and NVIDIA akmods",
+      "schedule": [
+        "before 6am on monday"
+      ],
+      "pinDigests": true,
+      "automerge": false
     },
     {
       "description": "Auto-merge non-major uupd binary and SHA-256 updates once work CI passes; hold major upgrades for manual review.",

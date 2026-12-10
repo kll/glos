@@ -7,9 +7,9 @@ IMAGE_REF="${2:-localhost/gelatinous-${FLAVOR}:dev}"
 ALLOW_SSHD="${ALLOW_SSHD:-0}"
 
 case "${FLAVOR}" in
-    work) ;;
+    work|gaming|gaming-nvidia) ;;
     *)
-        echo "ERROR: unsupported flavor '${FLAVOR}' for container contract tests (Milestone 3A tests 'work' only)" >&2
+        echo "ERROR: unsupported flavor '${FLAVOR}' (expected work, gaming, or gaming-nvidia)" >&2
         exit 1
         ;;
 esac
@@ -57,9 +57,19 @@ for k in (
 print(f"Host OCI metadata checks passed for {ref} ({labels['org.opencontainers.image.version']}).")
 PY
 
+mount_args=(
+    --mount "type=bind,source=${REPO_ROOT}/packages/cosmic.toml,target=/tmp/cosmic.toml,ro"
+)
+if [[ "${FLAVOR}" == "gaming" || "${FLAVOR}" == "gaming-nvidia" ]]; then
+    mount_args+=(--mount "type=bind,source=${REPO_ROOT}/packages/gaming.toml,target=/tmp/gaming.toml,ro")
+fi
+if [[ "${FLAVOR}" == "gaming-nvidia" ]]; then
+    mount_args+=(--mount "type=bind,source=${REPO_ROOT}/packages/gaming-nvidia.toml,target=/tmp/gaming-nvidia.toml,ro")
+fi
+
 podman run --rm -i \
     --security-opt label=disable \
-    --mount "type=bind,source=${REPO_ROOT}/packages/cosmic.toml,target=/tmp/cosmic.toml,ro" \
+    "${mount_args[@]}" \
     --entrypoint /usr/bin/bash \
     "${IMAGE_REF}" -s -- "${FLAVOR}" "${ALLOW_SSHD}" <<'EOF'
 set -euo pipefail
@@ -68,27 +78,48 @@ FLAVOR="$1"
 ALLOW_SSHD="$2"
 
 # 1. Manifest RPM closure and forbidden / multilib exclusions.
-mapfile -t required_pkgs < <(python3 - <<'PY'
+mapfile -t required_pkgs < <(python3 - "${FLAVOR}" <<'PY'
 import sys, tomllib
-with open("/tmp/cosmic.toml", "rb") as f:
-    data = tomllib.load(f)
-for section in ("cosmic", "display_manager", "graphics", "desktop_plumbing", "cli_tools", "browser", "firmware"):
-    pkgs = data.get(section, {}).get("packages") or []
-    if not pkgs:
-        sys.exit(f"ERROR: missing or empty [{section}].packages in /tmp/cosmic.toml")
-    for p in pkgs:
-        print(p)
+
+flavor = sys.argv[1]
+def load_sections(path, sections):
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    for section in sections:
+        pkgs = data.get(section, {}).get("packages") or []
+        if not pkgs:
+            sys.exit(f"ERROR: missing or empty [{section}].packages in {path}")
+        for p in pkgs:
+            print(p)
+
+load_sections("/tmp/cosmic.toml", ("cosmic", "display_manager", "graphics", "desktop_plumbing", "cli_tools", "browser", "firmware"))
+if flavor in ("gaming", "gaming-nvidia"):
+    load_sections("/tmp/gaming.toml", ("gaming",))
+if flavor == "gaming-nvidia":
+    load_sections("/tmp/gaming-nvidia.toml", ("nvidia_fedora", "nvidia_toolkit"))
 PY
 )
-mapfile -t forbidden_pkgs < <(python3 - <<'PY'
+mapfile -t forbidden_pkgs < <(python3 - "${FLAVOR}" <<'PY'
 import sys, tomllib
-with open("/tmp/cosmic.toml", "rb") as f:
-    data = tomllib.load(f)
-pkgs = data.get("forbidden", {}).get("packages") or []
-if not pkgs:
-    sys.exit("ERROR: missing or empty [forbidden].packages in /tmp/cosmic.toml")
-for p in pkgs:
-    print(p)
+
+flavor = sys.argv[1]
+paths = ["/tmp/cosmic.toml"]
+if flavor in ("gaming", "gaming-nvidia"):
+    paths.append("/tmp/gaming.toml")
+if flavor == "gaming-nvidia":
+    paths.append("/tmp/gaming-nvidia.toml")
+
+seen = set()
+for path in paths:
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    pkgs = data.get("forbidden", {}).get("packages") or []
+    if not pkgs:
+        sys.exit(f"ERROR: missing or empty [forbidden].packages in {path}")
+    for p in pkgs:
+        if p not in seen:
+            seen.add(p)
+            print(p)
 PY
 )
 
@@ -186,6 +217,17 @@ required_enabled=(
     brew-setup.service
     uupd.timer
 )
+if [[ "${FLAVOR}" == "gaming-nvidia" ]]; then
+    required_enabled+=(
+        nvidia-device-nodes.service
+        nvidia-suspend.service
+        nvidia-resume.service
+        nvidia-hibernate.service
+        nvidia-suspend-then-hibernate.service
+        nvidia-cdi-refresh.path
+        nvidia-cdi-refresh.service
+    )
+fi
 for unit in "${required_enabled[@]}"; do
     state="$(systemctl is-enabled "${unit}" || true)"
     if [[ "${state}" != "enabled" ]]; then
@@ -525,6 +567,7 @@ if [[ "${FLAVOR}" == "work" ]]; then
         echo "ERROR: expected vmlinuz owned by kernel-core-*, got '${krpm}'" >&2
         exit 1
     fi
+    # OGC kernel.spec omits %ghost on /boot/.vmlinuz-*.hmac, whereas Fedora keeps rpm -V clean.
     rpm -V "${krpm}"
     rpm -qi "${krpm}" | grep -Eq '^Vendor\s*:\s*Fedora Project$' || {
         echo "ERROR: ${krpm} Vendor is not Fedora Project" >&2
@@ -587,8 +630,169 @@ PY
             exit 1
         fi
     done
+else
+    test -s /usr/lib/gelatinous/ogc-kernel-release
+    ogc_release="$(cat /usr/lib/gelatinous/ogc-kernel-release)"
+    if [[ "${kver}" != "${ogc_release}" ]]; then
+        echo "ERROR: /usr/lib/modules tree '${kver}' does not match ogc-kernel-release '${ogc_release}'" >&2
+        exit 1
+    fi
+    if [[ ! "${kver}" =~ -ogc[0-9]+(\.[0-9]+)?\.fc44\.x86_64$ ]]; then
+        echo "ERROR: expected OGC kernel version matching *-ogc*.fc44.x86_64, got '${kver}'" >&2
+        exit 1
+    fi
+
+    krpm="$(rpm -qf "${vmlinuz}")"
+    if [[ "${krpm}" != kernel-core-* ]]; then
+        echo "ERROR: expected vmlinuz owned by kernel-core-*, got '${krpm}'" >&2
+        exit 1
+    fi
+    # OGC kernel.spec omits %ghost on /boot/.vmlinuz-*.hmac, which clean-stage.sh removes with /boot residue.
+    krpm_drift="$((rpm -V "${krpm}" || true) | grep -vE '^missing     /boot/\.vmlinuz-.*\.hmac$' || true)"
+    if [[ -n "${krpm_drift}" ]]; then
+        echo "ERROR: unexpected ${krpm} RPM drift:" >&2
+        echo "${krpm_drift}" >&2
+        exit 1
+    fi
+    rpm -qi "${krpm}" | grep -Eq '^Vendor\s*:.*OGC' || {
+        echo "ERROR: ${krpm} Vendor does not identify OGC" >&2
+        exit 1
+    }
+
+    python3 - "${vmlinuz}" <<'PY'
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+if data[:2] != b"MZ":
+    sys.exit("ERROR: vmlinuz missing MZ header")
+pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+if data[pe_off:pe_off + 4] != b"PE\0\0":
+    sys.exit("ERROR: vmlinuz missing PE signature")
+opt_off = pe_off + 24
+magic = struct.unpack_from("<H", data, opt_off)[0]
+if magic != 0x20B:
+    sys.exit(f"ERROR: vmlinuz is not PE32+ (magic={hex(magic)})")
+sec_off, sec_size = struct.unpack_from("<II", data, opt_off + 112 + 4 * 8)
+if sec_off == 0 or sec_size == 0:
+    sys.exit("ERROR: vmlinuz PE security directory is empty (unsigned kernel)")
+PY
+
+    for sym in \
+        FW_LOADER_COMPRESS FW_LOADER_COMPRESS_XZ FW_LOADER_COMPRESS_ZSTD \
+        MODULE_COMPRESS MODULE_COMPRESS_XZ \
+        SCHED_CLASS_EXT NTSYNC ANDROID_BINDERFS IA32_EMULATION \
+        BPF_LSM MEMCG PSI TRANSPARENT_HUGEPAGE LRU_GEN AMD_PMC ZRAM \
+        BTRFS_FS FS_VERITY EROFS_FS VIRTIO_FS \
+        SECURITY_SELINUX SECURITY_YAMA SECURITY_LANDLOCK SECURITY_LOCKDOWN_LSM \
+        NF_TABLES NFT_CT NFT_NAT NFT_MASQ NFT_REJECT NFT_COMPAT WIREGUARD \
+        DRM_SIMPLEDRM DRM_I915 DRM_AMDGPU DRM_XE \
+        SND_HDA_GENERIC SND_HDA_CODEC_REALTEK SND_HDA_CODEC_HDMI SND_SOC_SOF_PCI SND_SOC_AMD_ACP6x \
+        I2C_HID_ACPI HID_MULTITOUCH \
+        MT7921E RTW88_CORE RTW89_CORE ATH10K_PCI ATH11K ATH12K BT_MTK \
+        KVM_AMD KVM_INTEL USB4 CGROUP_BPF USER_NS; do
+        grep -Eq "^CONFIG_${sym}=(y|m)$" "${kconfig}" || {
+            echo "ERROR: ${kconfig} missing CONFIG_${sym}" >&2
+            exit 1
+        }
+    done
+    if grep -qx 'CONFIG_CGROUP_DEBUG=y' "${kconfig}"; then
+        echo "ERROR: ${kconfig} unexpectedly has CONFIG_CGROUP_DEBUG=y" >&2
+        exit 1
+    fi
+
+    for req_bin in /usr/bin/gamescope /usr/bin/gamemoderun /usr/bin/mangohud /usr/bin/steam /usr/bin/vulkaninfo; do
+        test -x "${req_bin}" || { echo "ERROR: missing gaming executable ${req_bin}" >&2; exit 1; }
+    done
+    test -f /usr/share/vulkan/implicit_layer.d/MangoHud.x86.json
+    test -x /usr/lib/steam/bin_steamdeps.py
+    test -f /etc/ld.so.conf.d/00-i386-linux-gnu.conf
+    ldconfig_cache="$(ldconfig -p)"
+    grep -q '/usr/lib/i386-linux-gnu/' <<<"${ldconfig_cache}" || {
+        echo "ERROR: /usr/lib/i386-linux-gnu missing from ldconfig cache" >&2
+        exit 1
+    }
+    for lib in libGL.so.1 libEGL.so.1 libvulkan.so.1 libvulkan_radeon.so libX11.so.6 libXtst.so.6 libpipewire-0.3.so.0 libgtk-x11-2.0.so.0 libbz2.so.1.0 mangohud/libMangoHud.so; do
+        ld_out="$(/usr/lib/ld-linux.so.2 --list "/usr/lib/i386-linux-gnu/${lib}" 2>&1)"
+        if grep -q "not found" <<<"${ld_out}"; then
+            echo "ERROR: unresolved 32-bit dependencies for ${lib}:" >&2
+            grep "not found" <<<"${ld_out}" >&2
+            exit 1
+        fi
+    done
+
+    if [[ "${FLAVOR}" == "gaming" ]]; then
+        for absent in \
+            /usr/bin/nvidia-smi \
+            /usr/bin/nvidia-ctk \
+            /usr/lib/gelatinous/nvidia-driver-version \
+            "/usr/lib/modules/${kver}/extra/nvidia"; do
+            if [[ -e "${absent}" ]]; then
+                echo "ERROR: unexpected NVIDIA artifact on gaming flavor: ${absent}" >&2
+                exit 1
+            fi
+        done
+    else
+        test -s /usr/lib/gelatinous/nvidia-driver-version
+        nv_ver="$(cat /usr/lib/gelatinous/nvidia-driver-version)"
+        if compgen -G "/usr/lib/modules/${kver}/extra/nvidia/*.ko" >/dev/null; then
+            echo "ERROR: unexpected uncompressed .ko modules under /usr/lib/modules/${kver}/extra/nvidia" >&2
+            exit 1
+        fi
+        for mod in nvidia nvidia-modeset nvidia-drm nvidia-uvm; do
+            test -f "/usr/lib/modules/${kver}/extra/nvidia/${mod}.ko.xz" || {
+                echo "ERROR: missing /usr/lib/modules/${kver}/extra/nvidia/${mod}.ko.xz" >&2
+                exit 1
+            }
+            vermagic="$(modinfo -k "${kver}" -F vermagic "${mod}")"
+            if [[ "${vermagic}" != "${kver} "* ]]; then
+                echo "ERROR: ${mod} vermagic '${vermagic}' does not match '${kver}'" >&2
+                exit 1
+            fi
+            got_nv_ver="$(modinfo -k "${kver}" -F version "${mod}")"
+            if [[ "${got_nv_ver}" != "${nv_ver}" ]]; then
+                echo "ERROR: ${mod} version '${got_nv_ver}' does not match '${nv_ver}'" >&2
+                exit 1
+            fi
+        done
+        modprobe_mode="$(stat -c '%a' /usr/bin/nvidia-modprobe)"
+        if [[ "${modprobe_mode}" != "755" ]]; then
+            echo "ERROR: expected /usr/bin/nvidia-modprobe mode 755 (non-setuid), got '${modprobe_mode}'" >&2
+            exit 1
+        fi
+        test -x /usr/bin/nvidia-smi
+        test -x /usr/bin/nvidia-ctk
+        nvidia-ctk --version >/dev/null
+        for req_nv in \
+            /usr/lib64/dri/nvidia_drv_video.so \
+            /usr/lib64/libGLX_nvidia.so.0 \
+            /usr/lib64/libEGL_nvidia.so.0 \
+            /usr/share/glvnd/egl_vendor.d/10_nvidia.json \
+            /usr/share/vulkan/icd.d/nvidia_icd.json \
+            /usr/share/vulkan/implicit_layer.d/nvidia_layers.json \
+            /usr/share/vulkansc/icd.d/nvidia_icd_vksc.json \
+            /usr/share/dbus-1/system.d/nvidia-dbus.conf; do
+            test -f "${req_nv}" || { echo "ERROR: missing NVIDIA artifact ${req_nv}" >&2; exit 1; }
+        done
+        compgen -G "/usr/lib/firmware/nvidia/${nv_ver}/*.bin" >/dev/null || {
+            echo "ERROR: missing NVIDIA GSP firmware under /usr/lib/firmware/nvidia/${nv_ver}" >&2
+            exit 1
+        }
+        rpm -V libglvnd libglvnd-egl libglvnd-glx mesa-libGL
+        test ! -e /usr/lib/libGL.so.1
+        if grep -qE '=> /lib/libGL[.]so' <<<"${ldconfig_cache}"; then
+            echo "ERROR: unexpected /lib/libGL.so* entry in ldconfig cache" >&2
+            exit 1
+        fi
+        for lib32 in /usr/lib/i386-linux-gnu/libGLX_nvidia.so.0 /usr/lib/i386-linux-gnu/libEGL_nvidia.so.0; do
+            ld_out="$(/usr/lib/ld-linux.so.2 --list "${lib32}" 2>&1)"
+            if grep -q "not found" <<<"${ld_out}"; then
+                echo "ERROR: unresolved 32-bit dependencies for ${lib32}:" >&2
+                grep "not found" <<<"${ld_out}" >&2
+                exit 1
+            fi
+        done
+    fi
 fi
-echo "Contract check 5/6 OK: signed kernel (${kver}), initramfs, EFI chain, and work hardening verified."
+echo "Contract check 5/6 OK: kernel (${kver}), initramfs, EFI chain, and ${FLAVOR} flavor invariants verified."
 
 # 6. Build-residue / leak gates and bootc lint.
 repos="$(find /etc/yum.repos.d -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)"

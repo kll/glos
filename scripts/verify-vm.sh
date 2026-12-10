@@ -41,7 +41,7 @@ if [[ -n "${FLAVOR}" ]]; then
             ;;
     esac
     if [[ "${SECURE_BOOT}" == "1" && "${FLAVOR}" != "work" ]]; then
-        echo "ERROR: SECURE_BOOT=1 is only supported for flavor 'work' (got '${FLAVOR}'; OGC/NVIDIA kernels are unsigned)" >&2
+        echo "ERROR: SECURE_BOOT=1 is only supported for flavor 'work' (got '${FLAVOR}'; OGC/NVIDIA kernels require MOK enrollment)" >&2
         exit 1
     fi
 fi
@@ -425,7 +425,7 @@ fi
 echo "=== 3b. Running flavor-specific checks (${FLAVOR}, SECURE_BOOT=${SECURE_BOOT}) ==="
 
 if [[ "${SECURE_BOOT}" == "1" && "${FLAVOR}" != "work" ]]; then
-    echo "ERROR: SECURE_BOOT=1 is only supported for flavor 'work' (detected '${FLAVOR}'; OGC/NVIDIA kernels are unsigned)" >&2
+    echo "ERROR: SECURE_BOOT=1 is only supported for flavor 'work' (detected '${FLAVOR}'; OGC/NVIDIA kernels require MOK enrollment)" >&2
     exit 1
 fi
 
@@ -477,12 +477,12 @@ else
         echo "ERROR: cgroup v2 memory controller missing on OGC kernel" >&2
         exit 1
     }
-    ssh_vm 'for sym in FW_LOADER_COMPRESS FW_LOADER_COMPRESS_XZ FW_LOADER_COMPRESS_ZSTD MODULE_COMPRESS MODULE_COMPRESS_ZSTD MODULE_COMPRESS_ALL NTSYNC ANDROID_BINDERFS MEMCG PSI SND_HDA_CODEC_REALTEK I2C_HID_ACPI; do grep -Eq "^CONFIG_${sym}=(y|m)$" /usr/lib/gelatinous/ogc-kernel.config || { echo "MISSING CONFIG_${sym}" >&2; exit 1; }; done && ! grep -qx "CONFIG_CGROUP_DEBUG=y" /usr/lib/gelatinous/ogc-kernel.config' || {
+    ssh_vm "for sym in FW_LOADER_COMPRESS FW_LOADER_COMPRESS_XZ FW_LOADER_COMPRESS_ZSTD MODULE_COMPRESS MODULE_COMPRESS_XZ NTSYNC ANDROID_BINDERFS MEMCG PSI SND_HDA_CODEC_REALTEK I2C_HID_ACPI; do grep -Eq \"^CONFIG_\${sym}=(y|m)\$\" '/usr/lib/modules/${kver}/config' || { echo \"MISSING CONFIG_\${sym}\" >&2; exit 1; }; done && ! grep -qx 'CONFIG_CGROUP_DEBUG=y' '/usr/lib/modules/${kver}/config'" || {
         echo "ERROR: OGC kernel config check failed in VM" >&2
         exit 1
     }
-    ssh_vm "test -n \"\$(find '/usr/lib/modules/${kver}/kernel' -type f -name '*.ko.zst' -print -quit)\" && test -z \"\$(find '/usr/lib/modules/${kver}' -type f -name '*.ko' -print -quit)\"" || {
-        echo "ERROR: expected only zstd-compressed .ko.zst modules on OGC VM" >&2
+    ssh_vm "test -n \"\$(find '/usr/lib/modules/${kver}/kernel' -type f \\( -name '*.ko' -o -name '*.ko.xz' -o -name '*.ko.zst' \\) -print -quit)\"" || {
+        echo "ERROR: no kernel modules found under /usr/lib/modules/${kver}/kernel on OGC VM" >&2
         exit 1
     }
     ssh_vm 'test -x /usr/bin/gamescope && test -x /usr/bin/gamemoderun && test -x /usr/bin/mangohud && test -x /usr/bin/steam && test -x /usr/bin/vulkaninfo && test -f /usr/share/vulkan/implicit_layer.d/MangoHud.x86.json' || {
@@ -555,6 +555,12 @@ if ssh_vm 'command -v ausearch >/dev/null 2>&1'; then
         echo "${audit_avcs}" >&2
         exit 1
     fi
+fi
+verity_errs="$(ssh_vm 'journalctl -k -b --no-pager | grep -E "fs-verity.*FILE CORRUPTED" || true')"
+if [[ -n "${verity_errs}" ]]; then
+    echo "ERROR: btrfs fs-verity corruption warning(s) observed in dmesg:" >&2
+    echo "${verity_errs}" >&2
+    exit 1
 fi
 
 sleep 6
