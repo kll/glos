@@ -24,14 +24,33 @@ cleanup() {
 }
 trap cleanup EXIT
 
-FLAVOR="${1:-${FLAVOR:-work}}"
-case "${FLAVOR}" in
-    work|gaming|gaming-nvidia) ;;
-    *)
-        echo "ERROR: unknown flavor '${FLAVOR}' (expected work, gaming, or gaming-nvidia)" >&2
+FLAVORS=()
+if [[ $# -gt 0 ]]; then
+    FLAVORS=("$@")
+else
+    FLAVORS=("${FLAVOR:-work}")
+fi
+
+declare -A seen_flavors=()
+for flavor in "${FLAVORS[@]}"; do
+    case "${flavor}" in
+        work|gaming|gaming-nvidia) ;;
+        *)
+            echo "ERROR: unknown flavor '${flavor}' (expected work, gaming, or gaming-nvidia)" >&2
+            exit 1
+            ;;
+    esac
+    if [[ -n "${seen_flavors[${flavor}]:-}" ]]; then
+        echo "ERROR: duplicate flavor '${flavor}' requested" >&2
         exit 1
-        ;;
-esac
+    fi
+    seen_flavors["${flavor}"]=1
+done
+
+if [[ ${#FLAVORS[@]} -gt 1 && -n "${IMAGE_REPO:-}" ]]; then
+    echo "ERROR: custom IMAGE_REPO cannot be set when building multiple flavors (${FLAVORS[*]})" >&2
+    exit 1
+fi
 
 if [[ -z "${PUBLISH_MODE:-}" ]]; then
     if [[ "${PUBLISH:-0}" == "1" ]]; then
@@ -149,97 +168,139 @@ else
     SHORT_SHA="$(git rev-parse --short=8 HEAD 2>/dev/null || echo dev)"
 fi
 
+CUSTOM_IMAGE_REPO="${IMAGE_REPO:-}"
 IMAGE_REGISTRY="${IMAGE_REGISTRY:-ghcr.io}"
 IMAGE_NAMESPACE="${IMAGE_NAMESPACE:-kll/glos}"
 IMAGE_REGISTRY_USER="${IMAGE_REGISTRY_USER:-${GITHUB_ACTOR:-}}"
 IMAGE_REGISTRY_PASSWORD="${IMAGE_REGISTRY_PASSWORD:-${GITHUB_TOKEN:-}}"
-IMAGE_REPO="${IMAGE_REPO:-${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/${FLAVOR}}"
 CI_OUT_DIR="${CI_OUT_DIR:-${REPO_ROOT}}"
 mkdir -p "${CI_OUT_DIR}"
-OUT_FILE="${CI_OUT_DIR}/${FLAVOR}-image.env"
 
-extra_tags=()
-case "${PUBLISH_MODE}" in
-    none)
-        IMAGE_NAME="localhost/gelatinous-${FLAVOR}"
-        IMAGE_TAG="sha-${SHORT_SHA}"
-        VERSION="${FLAVOR}-${BUILD_DATE}-${SHORT_SHA}"
-        ;;
-    release)
-        IMAGE_NAME="${IMAGE_REPO}"
-        IMAGE_TAG="sha-${SHORT_SHA}"
-        VERSION="${FLAVOR}-${BUILD_DATE}-${SHORT_SHA}"
-        extra_tags=("${BUILD_DATE}" "latest")
-        ;;
-    prerelease)
-        IMAGE_NAME="${IMAGE_REPO}"
-        IMAGE_TAG="test-${PRERELEASE_SLUG}-sha-${SHORT_SHA}"
-        VERSION="${FLAVOR}-test-${PRERELEASE_SLUG}-${SHORT_SHA}"
-        extra_tags=("test-${PRERELEASE_SLUG}")
-        ;;
-esac
-PRIMARY_REF="${IMAGE_NAME}:${IMAGE_TAG}"
+gh_group_start() {
+    if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+        echo "::group::$1"
+    else
+        echo "=== $1 ==="
+    fi
+}
 
-ENABLE_SSHD=0 \
-IMAGE_NAME="${IMAGE_NAME}" \
-IMAGE_TAG="${IMAGE_TAG}" \
-VERSION="${VERSION}" \
-SHA_HEAD="${SHA_HEAD}" \
-    ./scripts/build-image.sh "${FLAVOR}"
+gh_group_end() {
+    if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+        echo "::endgroup::"
+    fi
+}
 
-podman builder prune -f || true
-podman image prune -f || true
-df -h /var/lib/containers || true
+# Build and contract-test all requested flavors before pushing or pruning so shared
+# intermediate stages (`base`, `gaming-base`) stay warm in Podman storage and
+# publishing is all-or-nothing.
+declare -A flavor_repo flavor_primary_ref flavor_primary_tag flavor_extra_tags
 
-./scripts/test-image-contract.sh "${FLAVOR}" "${PRIMARY_REF}"
+for flavor in "${FLAVORS[@]}"; do
+    image_repo="${CUSTOM_IMAGE_REPO:-${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/${flavor}}"
+    extra_tags=()
+    case "${PUBLISH_MODE}" in
+        none)
+            image_name="localhost/gelatinous-${flavor}"
+            image_tag="sha-${SHORT_SHA}"
+            version="${flavor}-${BUILD_DATE}-${SHORT_SHA}"
+            ;;
+        release)
+            image_name="${image_repo}"
+            image_tag="sha-${SHORT_SHA}"
+            version="${flavor}-${BUILD_DATE}-${SHORT_SHA}"
+            extra_tags=("${BUILD_DATE}" "latest")
+            ;;
+        prerelease)
+            image_name="${image_repo}"
+            image_tag="test-${PRERELEASE_SLUG}-sha-${SHORT_SHA}"
+            version="${flavor}-test-${PRERELEASE_SLUG}-${SHORT_SHA}"
+            extra_tags=("test-${PRERELEASE_SLUG}")
+            ;;
+    esac
+    primary_ref="${image_name}:${image_tag}"
+
+    flavor_repo["${flavor}"]="${image_repo}"
+    flavor_primary_ref["${flavor}"]="${primary_ref}"
+    flavor_primary_tag["${flavor}"]="${image_tag}"
+    flavor_extra_tags["${flavor}"]="${extra_tags[*]:-}"
+
+    gh_group_start "Build ${flavor} (${primary_ref})"
+    ENABLE_SSHD=0 \
+    IMAGE_NAME="${image_name}" \
+    IMAGE_TAG="${image_tag}" \
+    VERSION="${version}" \
+    SHA_HEAD="${SHA_HEAD}" \
+        ./scripts/build-image.sh "${flavor}"
+    df -h /var/lib/containers || true
+    gh_group_end
+
+    gh_group_start "Contract tests (${flavor})"
+    ./scripts/test-image-contract.sh "${flavor}" "${primary_ref}"
+    gh_group_end
+
+    if [[ "${PUBLISH_MODE}" == "none" ]]; then
+        out_file="${CI_OUT_DIR}/${flavor}-image.env"
+        : > "${out_file}"
+        chmod 0644 "${out_file}"
+        echo "Validation-only CI build completed for ${primary_ref} (PUBLISH_MODE=${PUBLISH_MODE}; push skipped)."
+    fi
+done
 
 if [[ "${PUBLISH_MODE}" != "none" ]]; then
     : "${IMAGE_REGISTRY:?IMAGE_REGISTRY must be set when publishing}"
     : "${IMAGE_REGISTRY_USER:?IMAGE_REGISTRY_USER must be set when publishing}"
     : "${IMAGE_REGISTRY_PASSWORD:?IMAGE_REGISTRY_PASSWORD must be set when publishing}"
-    : "${IMAGE_REPO:?IMAGE_REPO must be set when publishing}"
 
     DIGEST_DIR="$(mktemp -d)"
-    primary_digest_file="${DIGEST_DIR}/primary.digest"
-
     printf '%s' "${IMAGE_REGISTRY_PASSWORD}" | podman login "${IMAGE_REGISTRY}" -u "${IMAGE_REGISTRY_USER}" --password-stdin
     LOGGED_IN=1
 
-    podman push --digestfile="${primary_digest_file}" "${PRIMARY_REF}"
-    sha_digest="$(tr -d '[:space:]' < "${primary_digest_file}")"
-    if [[ ! "${sha_digest}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-        echo "ERROR: unexpected pushed digest '${sha_digest}' for ${PRIMARY_REF}" >&2
-        exit 1
-    fi
+    for flavor in "${FLAVORS[@]}"; do
+        image_repo="${flavor_repo[${flavor}]}"
+        primary_ref="${flavor_primary_ref[${flavor}]}"
+        image_tag="${flavor_primary_tag[${flavor}]}"
+        out_file="${CI_OUT_DIR}/${flavor}-image.env"
+        extra_tags=()
+        if [[ -n "${flavor_extra_tags[${flavor}]}" ]]; then
+            read -r -a extra_tags <<<"${flavor_extra_tags[${flavor}]}"
+        fi
 
-    published_tags=("${IMAGE_TAG}")
-    for tag in "${extra_tags[@]}"; do
-        tag_ref="${IMAGE_REPO}:${tag}"
-        tag_digest_file="${DIGEST_DIR}/${tag}.digest"
-        podman tag "${PRIMARY_REF}" "${tag_ref}"
-        podman push --digestfile="${tag_digest_file}" "${tag_ref}"
-        tag_digest="$(tr -d '[:space:]' < "${tag_digest_file}")"
-        if [[ "${tag_digest}" != "${sha_digest}" ]]; then
-            echo "ERROR: digest mismatch pushing ${tag_ref}: got '${tag_digest}', expected '${sha_digest}'" >&2
+        primary_digest_file="${DIGEST_DIR}/${flavor}-primary.digest"
+
+        gh_group_start "Push ${flavor} (${image_repo})"
+        podman push --digestfile="${primary_digest_file}" "${primary_ref}"
+        sha_digest="$(tr -d '[:space:]' < "${primary_digest_file}")"
+        if [[ ! "${sha_digest}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "ERROR: unexpected pushed digest '${sha_digest}' for ${primary_ref}" >&2
             exit 1
         fi
-        published_tags+=("${tag}")
-    done
 
-    tags_csv="$(IFS=,; echo "${published_tags[*]}")"
-    cat > "${OUT_FILE}" <<EOF
-IMAGE_FLAVOR=${FLAVOR}
-IMAGE_REPO=${IMAGE_REPO}
+        published_tags=("${image_tag}")
+        for tag in "${extra_tags[@]}"; do
+            tag_ref="${image_repo}:${tag}"
+            tag_digest_file="${DIGEST_DIR}/${flavor}-${tag}.digest"
+            podman tag "${primary_ref}" "${tag_ref}"
+            podman push --digestfile="${tag_digest_file}" "${tag_ref}"
+            tag_digest="$(tr -d '[:space:]' < "${tag_digest_file}")"
+            if [[ "${tag_digest}" != "${sha_digest}" ]]; then
+                echo "ERROR: digest mismatch pushing ${tag_ref}: got '${tag_digest}', expected '${sha_digest}'" >&2
+                exit 1
+            fi
+            published_tags+=("${tag}")
+        done
+
+        tags_csv="$(IFS=,; echo "${published_tags[*]}")"
+        cat > "${out_file}" <<EOF
+IMAGE_FLAVOR=${flavor}
+IMAGE_REPO=${image_repo}
 IMAGE_DIGEST=${sha_digest}
-IMAGE_REF=${IMAGE_REPO}@${sha_digest}
-IMAGE_PRIMARY_TAG=${IMAGE_TAG}
+IMAGE_REF=${image_repo}@${sha_digest}
+IMAGE_PRIMARY_TAG=${image_tag}
 IMAGE_TAGS=${tags_csv}
 PUBLISH_MODE=${PUBLISH_MODE}
 EOF
-    chmod 0644 "${OUT_FILE}"
-    echo "Published ${IMAGE_REPO} tags (${tags_csv}) -> ${sha_digest} (mode=${PUBLISH_MODE})"
-else
-    : > "${OUT_FILE}"
-    chmod 0644 "${OUT_FILE}"
-    echo "Validation-only CI build completed for ${PRIMARY_REF} (PUBLISH_MODE=${PUBLISH_MODE}; push skipped)."
+        chmod 0644 "${out_file}"
+        echo "Published ${image_repo} tags (${tags_csv}) -> ${sha_digest} (mode=${PUBLISH_MODE})"
+        gh_group_end
+    done
 fi

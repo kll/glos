@@ -58,16 +58,20 @@ likewise hosted on **GitHub** (`github.com/kll/glos`):
   `ghcr.io/kll/glos*` legacy packages.
 - **CI/CD:** `.github/workflows/build.yml` + GitHub Actions `ubuntu-24.04` runners.
   - Note: Public GitHub-hosted `ubuntu-24.04` runners provide 4 vCPU and 16 GB RAM
-    with unlimited minutes, while starting with ~14 GB guaranteed free disk due
-    to preinstalled toolchains. Each `build` matrix job (`work`, `gaming`,
-    `gaming-nvidia`) reclaims runner disk space first and runs
-    `scripts/ci-build-image.sh` inside pinned
-    `quay.io/podman/stable:v6.2.1-immutable` with host `/var/tmp/podman-storage`
-    mounted at `/var/lib/containers` for kernel `overlay` storage and Podman
-    6.2.1 parity with local Fedora hosts. `workflow_dispatch` on non-`main`
-    branches also supports publishing signed `:test-<slug>` prerelease images
-    for bare-metal validation before merge. Full QEMU E2E tests (`just
-    verify-vm`, `just verify-installer-iso`) remain local.
+    with unlimited minutes (observed ~85 GB free disk initially, ~115 GB after
+    toolchain cleanup). A single `build` job runs `scripts/ci-build-image.sh`
+    inside pinned `quay.io/podman/stable:v6.2.1-immutable` with host
+    `/var/tmp/podman-storage` mounted at `/var/lib/containers` for kernel
+    `overlay` storage and Podman 6.2.1 parity with local Fedora hosts (reclaiming
+    runner toolchains automatically when free disk drops below 45 GB). Building
+    `work` -> `gaming` -> `gaming-nvidia` sequentially in one Podman store keeps
+    `base` (`oo7-builder` + COSMIC/Hummingbird base) and `gaming-base`
+    (`steam-runtime-i686` + OGC kernel swap) cached across flavors, producing
+    shared OCI layer digests before contract-testing and pushing all flavors to
+    GHCR. `workflow_dispatch` on non-`main` branches also supports publishing
+    signed `:test-<slug>` prerelease images for bare-metal validation before
+    merge. Full QEMU E2E tests (`just verify-vm`, `just verify-installer-iso`)
+    remain local.
 - **Image & repo signing:** Keyless Cosign v3 signing via GitHub Actions OIDC
   (`id-token: write`, issuer `https://token.actions.githubusercontent.com`),
   installed via `sigstore/cosign-installer` (`cosign` v3.1.5). Because `ghcr.io`
@@ -293,7 +297,8 @@ flowchart LR
      `v7.3.8-ogc1` (`7.3.8-ogc1.1.fc44`) landed the `btrfs` `fs-verity` partial-folio
      fix (`fsverity_verify_blocks()`), so `Containerfile.kernel` and source kernel
      compilation were removed. `.github/workflows/build.yml` now builds and
-     publishes `work`, `gaming`, and `gaming-nvidia` in a parallel matrix via
+     publishes `work`, `gaming`, and `gaming-nvidia` in a single shared-cache
+     `build` job (`work` -> `gaming` -> `gaming-nvidia`) via
      `scripts/ci-build-image.sh` (including `workflow_dispatch` `:test-<slug>`
      prerelease branch builds for bare-metal verification before merging).
    - `renovate.json` configures Mend Renovate (GitHub App) to group
