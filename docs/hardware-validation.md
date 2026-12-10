@@ -6,16 +6,14 @@ Bare-metal test checklist for validating Gelatinous OS (`work`, `gaming`, and `g
 
 Requires rootless `podman`, `qemu-system-x86_64`, `/dev/kvm`, `/usr/libexec/virtiofsd`, `xorriso`, `mksquashfs` (`squashfs-tools`), and `python3` (plus optional `just`) on your build host.
 
-Build the desired flavor locally (or start directly from the CI-published `work` image) to produce `output/iso/gelatinous-<flavor>-installer.iso`:
+Build the desired flavor locally (or start directly from a CI-published image, including branch `:test-<slug>` prereleases) to produce `output/iso/gelatinous-<flavor>-installer.iso`:
 
 ```bash
 # With `just` (one command):
-just iso-from-registry   # fastest: wraps ghcr.io/kll/glos/work:latest
-just iso                 # or build from local source
-
-# Local gaming / gaming-nvidia ISOs are not published by CI yet; pass an explicit
-# target registry ref or opt into offline testing with ALLOW_UNPUBLISHED_TARGET=1:
-ALLOW_UNPUBLISHED_TARGET=1 just iso gaming
+just iso-from-registry                 # fastest: wraps ghcr.io/kll/glos/work:latest
+just iso-from-registry gaming          # or gaming-nvidia
+just iso-from-registry gaming-nvidia test-<slug>   # wrap a prerelease branch test image
+just iso                               # or build from local source (work|gaming|gaming-nvidia)
 
 # Explicit commands without `just` (example: work flavor from local source):
 ./scripts/build-image.sh work
@@ -46,7 +44,7 @@ sync
 
 1. **Firmware settings:**
    - **`work`:** Enable **UEFI Secure Boot** (standard Microsoft/Fedora third-party UEFI CA keys; no custom MOK required outside Ventoy's own Ventoy MOK) and **TPM 2.0**.
-   - **`gaming` / `gaming-nvidia`:** Disable Secure Boot (OGC kernel and NVIDIA open modules remain unsigned).
+   - **`gaming` / `gaming-nvidia`:** Disable Secure Boot (or enroll the `ublue kernel` MOK used by prebuilt `akmods*` kernels and NVIDIA open modules).
 2. **Live boot & installation (`gnome-setup`):** Boot the `.iso` (via Ventoy or UEFI USB). Select `Gelatinous OS Live (try or install)`, confirm it boots into COSMIC Wayland (`liveuser`) with Google Chrome on the dock, working Wi-Fi, `.local` mDNS, and autostarts **gnome-setup**:
    - Step through **Welcome** (Language), **Keyboard Layout**, **Prerelease Warning / EULA**, and click **Install Now** on **Welcome Gelatinous OS** (`glos-logo` slime mascot). *(You can click **Try Gelatinous OS** or launch **Google Chrome** from the dock in live mode to test Wi-Fi, browsing, and `.local` mDNS first.)*
 3. **Install modes:**

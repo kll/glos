@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CACHE_DIR="${GELATINOUS_CACHE_DIR:-/tmp/gelatinous-cache}"
 MANIFEST="${1:-/tmp/gaming-nvidia.toml}"
+AKMODS_KMODS_DIR="${AKMODS_KMODS_DIR:-/tmp/akmods-kmods}"
+NVIDIA_CACHE_DIR="${NVIDIA_CACHE_DIR:-/var/cache/gelatinous-nvidia}"
 NVIDIA_DRIVER_VERSION="${NVIDIA_DRIVER_VERSION:?NVIDIA_DRIVER_VERSION must be set}"
 NVIDIA_RUN_SHA256="${NVIDIA_RUN_SHA256:?NVIDIA_RUN_SHA256 must be set}"
 
@@ -12,46 +13,68 @@ if [[ ! -s /usr/lib/gelatinous/ogc-kernel-release ]]; then
 fi
 ogc_release="$(cat /usr/lib/gelatinous/ogc-kernel-release)"
 
-mod_tar="${CACHE_DIR}/nvidia-modules-${ogc_release}.tar"
-run_path="${CACHE_DIR}/nvidia-installer.run"
-cache_json="${CACHE_DIR}/kernel-cache.json"
-for req in "${mod_tar}" "${run_path}" "${cache_json}"; do
-    if [[ ! -f "${req}" ]]; then
-        echo "ERROR: missing prebuilt NVIDIA cache artifact: ${req}" >&2
+shopt -s nullglob
+kmod_rpms=("${AKMODS_KMODS_DIR}/kmod-nvidia-${ogc_release}-${NVIDIA_DRIVER_VERSION}-"*.rpm)
+shopt -u nullglob
+if [[ ${#kmod_rpms[@]} -ne 1 ]]; then
+    echo "ERROR: expected exactly 1 kmod-nvidia RPM matching kmod-nvidia-${ogc_release}-${NVIDIA_DRIVER_VERSION}-*.rpm in ${AKMODS_KMODS_DIR}, found: ${kmod_rpms[*]:-none}" >&2
+    ls -la "${AKMODS_KMODS_DIR}" >&2 || true
+    exit 1
+fi
+kmod_rpm="${kmod_rpms[0]}"
+
+# 1. Extract and verify prebuilt NVIDIA open kernel modules (.ko.xz) for OGC.
+kmod_tmp="$(mktemp -d)"
+rpm2cpio "${kmod_rpm}" | (cd "${kmod_tmp}" && cpio -idmu "./lib/modules/${ogc_release}/extra/nvidia/*" "./usr/lib/modules/${ogc_release}/extra/nvidia/*" 2>/dev/null || true)
+kmod_src=""
+for candidate in \
+    "${kmod_tmp}/lib/modules/${ogc_release}/extra/nvidia" \
+    "${kmod_tmp}/usr/lib/modules/${ogc_release}/extra/nvidia"; do
+    if [[ -d "${candidate}" ]]; then
+        kmod_src="${candidate}"
+        break
+    fi
+done
+if [[ -z "${kmod_src}" ]]; then
+    echo "ERROR: extracted ${kmod_rpm} missing extra/nvidia modules for ${ogc_release}" >&2
+    rm -rf "${kmod_tmp}"
+    exit 1
+fi
+
+mod_dest="/usr/lib/modules/${ogc_release}/extra/nvidia"
+install -d "${mod_dest}"
+find "${kmod_src}" -maxdepth 1 -type f -name '*.ko.xz' -exec install -m0644 -t "${mod_dest}" {} +
+rm -rf "${kmod_tmp}"
+
+depmod -a "${ogc_release}"
+for mod in nvidia nvidia-modeset nvidia-drm nvidia-uvm; do
+    if [[ ! -f "${mod_dest}/${mod}.ko.xz" ]]; then
+        echo "ERROR: missing extracted ${mod_dest}/${mod}.ko.xz from ${kmod_rpm}" >&2
+        exit 1
+    fi
+    vermagic="$(modinfo -k "${ogc_release}" -F vermagic "${mod}")"
+    if [[ "${vermagic}" != "${ogc_release} "* ]]; then
+        echo "ERROR: ${mod}.ko.xz vermagic '${vermagic}' does not match '${ogc_release}'" >&2
+        exit 1
+    fi
+    mod_ver="$(modinfo -k "${ogc_release}" -F version "${mod}")"
+    if [[ "${mod_ver}" != "${NVIDIA_DRIVER_VERSION}" ]]; then
+        echo "ERROR: ${mod}.ko.xz version '${mod_ver}' does not match NVIDIA_DRIVER_VERSION '${NVIDIA_DRIVER_VERSION}'" >&2
         exit 1
     fi
 done
 
-python3 - "${cache_json}" "${ogc_release}" "${NVIDIA_DRIVER_VERSION}" "${NVIDIA_RUN_SHA256}" <<'PY'
-import json
-import sys
-
-json_path, want_release, want_nv_ver, want_nv_sha = sys.argv[1:5]
-with open(json_path, "r", encoding="utf-8") as f:
-    meta = json.load(f)
-
-checks = [
-    ("ogc_release", want_release),
-    ("nvidia_version", want_nv_ver),
-    ("nvidia_sha256", want_nv_sha),
-]
-for key, expected in checks:
-    got = meta.get(key)
-    if got != expected:
-        sys.exit(f"ERROR: NVIDIA kernel cache mismatch for {key}: cache='{got}', expected='{expected}'")
-PY
-
+# 2. Fetch, verify, and run NVIDIA userspace installer cleanly (--no-kernel-module, --no-install-libglvnd,
+#    --compat32-libdir=lib/i386-linux-gnu, --no-systemd so exit status stays strict).
+mkdir -p "${NVIDIA_CACHE_DIR}"
+run_name="NVIDIA-Linux-x86_64-${NVIDIA_DRIVER_VERSION}.run"
+run_path="${NVIDIA_CACHE_DIR}/${run_name}"
+run_url="https://download.nvidia.com/XFree86/Linux-x86_64/${NVIDIA_DRIVER_VERSION}/${run_name}"
+if [[ ! -f "${run_path}" ]] || ! echo "${NVIDIA_RUN_SHA256}  ${run_path}" | sha256sum --check --status; then
+    curl --retry 3 --retry-all-errors -fsSL "${run_url}" -o "${run_path}"
+fi
 echo "${NVIDIA_RUN_SHA256}  ${run_path}" | sha256sum --check --strict
 
-# 1. Install prebuilt NVIDIA open kernel modules for OGC.
-tar -C / -xf "${mod_tar}"
-depmod -a "${ogc_release}"
-for mod in nvidia nvidia-modeset nvidia-drm nvidia-uvm; do
-    modinfo -k "${ogc_release}" "${mod}" >/dev/null
-done
-
-# 2. Run NVIDIA userspace installer cleanly (--no-kernel-module, --no-install-libglvnd,
-#    --compat32-libdir=lib/i386-linux-gnu, --no-systemd so exit status stays strict).
 rm -rf /tmp/nvidia-source
 sh "${run_path}" --extract-only --target /tmp/nvidia-source
 
@@ -115,6 +138,9 @@ if [[ -f /tmp/nvidia-source/LICENSE ]]; then
 fi
 
 rm -rf /tmp/nvidia-source /var/log/nvidia-installer.log*
+if ! mountpoint -q "${NVIDIA_CACHE_DIR}" 2>/dev/null; then
+    rm -f "${run_path}"
+fi
 
 # 3. Install libva-nvidia-driver and nvidia-container-toolkit with Hummingbird & pubkey guards.
 parse_manifest_section() {
@@ -205,8 +231,8 @@ if compgen -G "/usr/lib/modules/${ogc_release}/extra/nvidia/*.ko" >/dev/null; th
     exit 1
 fi
 for mod in nvidia nvidia-modeset nvidia-drm nvidia-uvm; do
-    if [[ ! -f "/usr/lib/modules/${ogc_release}/extra/nvidia/${mod}.ko.zst" ]]; then
-        echo "ERROR: ${mod}.ko.zst missing after NVIDIA userspace install" >&2
+    if [[ ! -f "/usr/lib/modules/${ogc_release}/extra/nvidia/${mod}.ko.xz" ]]; then
+        echo "ERROR: ${mod}.ko.xz missing after NVIDIA userspace install" >&2
         exit 1
     fi
     modinfo -k "${ogc_release}" "${mod}" >/dev/null

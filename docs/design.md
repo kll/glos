@@ -34,10 +34,10 @@ Both are next-generation Project Bluefin tracks targeting the same four flavors
 | Base | **Fedora Hummingbird** (`quay.io/hummingbird-community/os-minimal`) | **freedesktop-sdk** + **gnome-build-meta** (GNOME OS) |
 | Build system | Standard **`Containerfile` + `bootc` + RPMs** | **Apache BuildStream 2** (hermetic source graph, no RPM/DNF) |
 | Desktop packaging | Separate OCI RPM factory seeded from Fedora dist-git specs, built from verified upstream sources | Custom BuildStream `.bst` elements (~28+ Rust `cargo2` elements for COSMIC) |
-| Build cache / infra | Container registry only (digest-pinned OCI package repo + kernel cache image + layer cache) | Self-hosted BuildStream artifact/source cache server |
+| Build cache / infra | Container registry only (digest-pinned OCI packages / upstream `akmods` + layer cache) | Self-hosted BuildStream artifact/source cache server |
 | Mandatory Access Control | **SELinux Enforcing** out of the box | **AppArmor** only |
 | Secure Boot | Currently **off** in pre-alpha (waiting on upstream Fedora/Hummingbird signing; avoids custom MOK) | Custom MOK chain via Fedora's Microsoft-signed shim |
-| Kernel & NVIDIA caching | `Containerfile.kernel` compiles OGC kernel + NVIDIA open modules once into a content-hashed OCI cache image (only needed for `gaming` / `gaming-nvidia`; `work` uses Hummingbird's signed Fedora kernel) | BuildStream graph + `oci_append_layer.py` boot layers |
+| Kernel & NVIDIA modules | `work` uses Hummingbird's Fedora-signed kernel; `gaming` / `gaming-nvidia` consume prebuilt `ublue-os/akmods*` (`ogc-44` `7.3.8-ogc1.1+`) directly without compiling a kernel cache | BuildStream graph + `oci_append_layer.py` boot layers |
 | Current maturity | **Experimental pre-alpha** (builds, boots, installs in QEMU E2E; hardware testing & signing in progress) | **Alpha** (dated `:stable` builds every couple of weeks) |
 
 **Decision:** Follow **Utahraptor**. Standard `Containerfile`s + RPMs avoid
@@ -59,13 +59,15 @@ likewise hosted on **GitHub** (`github.com/kll/glos`):
 - **CI/CD:** `.github/workflows/build.yml` + GitHub Actions `ubuntu-24.04` runners.
   - Note: Public GitHub-hosted `ubuntu-24.04` runners provide 4 vCPU and 16 GB RAM
     with unlimited minutes, while starting with ~14 GB guaranteed free disk due
-    to preinstalled toolchains. `build-work` reclaims runner disk space first and
-    runs `scripts/ci-build-work.sh` inside pinned
+    to preinstalled toolchains. Each `build` matrix job (`work`, `gaming`,
+    `gaming-nvidia`) reclaims runner disk space first and runs
+    `scripts/ci-build-image.sh` inside pinned
     `quay.io/podman/stable:v6.2.1-immutable` with host `/var/tmp/podman-storage`
     mounted at `/var/lib/containers` for kernel `overlay` storage and Podman
-    6.2.1 parity with local Fedora hosts. Heavy kernel builds
-    (`Containerfile.kernel`) and full QEMU E2E tests (`just verify-vm`,
-    `just verify-installer-iso`) remain local.
+    6.2.1 parity with local Fedora hosts. `workflow_dispatch` on non-`main`
+    branches also supports publishing signed `:test-<slug>` prerelease images
+    for bare-metal validation before merge. Full QEMU E2E tests (`just
+    verify-vm`, `just verify-installer-iso`) remain local.
 - **Image & repo signing:** Keyless Cosign v3 signing via GitHub Actions OIDC
   (`id-token: write`, issuer `https://token.actions.githubusercontent.com`),
   installed via `sigstore/cosign-installer` (`cosign` v3.1.5). Because `ghcr.io`
@@ -82,14 +84,14 @@ likewise hosted on **GitHub** (`github.com/kll/glos`):
 
 ### One-Time GitHub & Renovate Setup
 
-1. **Public GHCR package visibility:** After the first `main` workflow run pushes
-   `ghcr.io/kll/glos/work`, flip package visibility from **Private** to
-   **Public** in GitHub Packages settings so `bootc` and anonymous `podman pull`
-   work without authentication.
+1. **Public GHCR package visibility:** After the first workflow run pushes
+   each `ghcr.io/kll/glos/<flavor>` (`work`, `gaming`, `gaming-nvidia`), flip
+   package visibility from **Private** to **Public** in GitHub Packages settings
+   so `bootc` and anonymous `podman pull` work without authentication.
 2. **Daily schedule (`main`):** Configured in `.github/workflows/build.yml`
    (`0 7 * * *` UTC, after Renovate's `before 6am` UTC window) so
-   `ghcr.io/kll/glos/work:latest` picks up daily Fedora 44 RPM updates even when
-   no image pins change.
+   `ghcr.io/kll/glos/<flavor>:latest` picks up daily Fedora 44 RPM updates even
+   when no image pins change.
 3. **Mend Renovate GitHub App:** Enable `kll/glos` in the Mend Renovate GitHub
    App (`github.com/apps/renovate`) so `renovate.json` runs without maintaining
    an in-repo `RENOVATE_TOKEN` or runner job.
@@ -135,13 +137,14 @@ OCI image:
      daemons must be explicitly installed). Because `kernel-ark!4899` landed in
      Fedora `7.3.6-200.fc44`, `work` keeps Hummingbird's Fedora-signed kernel
      without a custom kernel rebuild.
-   - **Kernel cache (`Containerfile.kernel`, gaming flavors only):** Compiles
-     the OGC gaming kernel (`sched_ext`, `ntsync`, `binderfs`) and NVIDIA open
-     kernel modules (Turing+ / GTX 16xx / RTX 20xx+, built from NVIDIA's
-     SHA-256-pinned `.run` installer since UBlue `akmods` do not match
-     Hummingbird/OGC kernels) once into a content-hashed OCI cache image.
-     `gaming` and `gaming-nvidia` build `FROM` it and unpack prebuilt
-     kernels/modules instead of recompiling.
+   - **Prebuilt OGC kernel & NVIDIA modules (gaming flavors):** In Milestone 2B,
+     `Containerfile.kernel` compiled OGC and NVIDIA modules from source while
+     waiting for the upstream btrfs `fs-verity` fix (`dcf8811f63af`). Once
+     `OpenGamingCollective/linux` `v7.3.8-ogc1` (`7.3.8-ogc1.1.fc44`) landed
+     that fix, `Containerfile` switched `gaming` and `gaming-nvidia` to
+     prebuilt `ghcr.io/ublue-os/akmods:ogc-44` and
+     `ghcr.io/ublue-os/akmods-nvidia-open:ogc-44` (eliminating
+     `Containerfile.kernel` entirely).
    - **Universal Blue reuse & `uupd` ownership:** `COPY --from=` for
      `ghcr.io/ublue-os/brew` (with `01-homebrew.preset` removed so our preset
      owns timers), selective allowlist copy from `ghcr.io/projectbluefin/common`
@@ -203,20 +206,19 @@ OCI image:
 | Image | Base | Extra layer | Kernel |
 |---|---|---|---|
 | `work` | common COSMIC base | hardening config (kargs, sysctl, modprobe) | Hummingbird / Fedora signed kernel (`7.3.6+`, Secure Boot ready) |
-| `gaming` | common COSMIC base | Dakota-style isolated native Steam (`steam-launcher` + private 32-bit runtime outside host rpmdb via `ld.so.conf.d`), `x86_64` `gamescope`/`gamemode`/`mangohud` + `mangohud.i686`, controller rules | OGC kernel (from kernel cache) |
-| `gaming-nvidia` | `gaming-base` | NVIDIA userspace (`--no-kernel-module --no-install-libglvnd --no-libglx-indirect --no-systemd --compat32-libdir=lib/i386-linux-gnu`), `nvidia-device-nodes.service`, `nvidia-container-toolkit`, `libva-nvidia-driver` | OGC kernel + NVIDIA open modules (from kernel cache) |
+| `gaming` | common COSMIC base | Dakota-style isolated native Steam (`steam-launcher` + private 32-bit runtime outside host rpmdb via `ld.so.conf.d`), `x86_64` `gamescope`/`gamemode`/`mangohud` + `mangohud.i686`, controller rules | Prebuilt OGC kernel (`ublue-os/akmods:ogc-44`, `7.3.8-ogc1.1.fc44`) |
+| `gaming-nvidia` | `gaming-base` | NVIDIA userspace (`--no-kernel-module --no-install-libglvnd --no-libglx-indirect --no-systemd --compat32-libdir=lib/i386-linux-gnu`), `nvidia-device-nodes.service`, `nvidia-container-toolkit`, `libva-nvidia-driver` | Prebuilt OGC kernel + NVIDIA open modules (`ublue-os/akmods-nvidia-open:ogc-44`) |
 
 ```mermaid
 flowchart LR
   hum[Fedora Hummingbird<br/>os-minimal 7.3.6+] --> base[common COSMIC base<br/>COSMIC + firmware + btrfs + brew + ujust + uupd]
   pkgs[Fedora 44 / packages OCI<br/>COSMIC RPMs bind-mounted] --> base
   base --> work[work<br/>signed Fedora kernel + SELinux + Secure Boot]
-  hum --> kcache[Containerfile.kernel<br/>OGC + NVIDIA open modules]
+  akmods[ublue-os/akmods:ogc-44<br/>7.3.8-ogc1.1.fc44] --> gbase
   base --> gbase[gaming-base<br/>OGC kernel + gaming RPMs + Steam/i686 slice]
-  kcache --> gbase
   gbase --> gaming[gaming<br/>finalized OGC + isolated native Steam]
   gbase --> gnv[gaming-nvidia<br/>NVIDIA userspace + container-toolkit + open modules]
-  kcache --> gnv
+  akmodsnv[ublue-os/akmods-nvidia-open:ogc-44<br/>kmod-nvidia .ko.xz] --> gnv
 ```
 
 ## Security hardening (`work` image)
@@ -287,20 +289,18 @@ flowchart LR
      (`sha-*`, `YYYYMMDD`, `latest`) on `main`/scheduled runs (PR runs validate
      without pushing), and signs + verifies pushed digests keylessly with
      Cosign OIDC (`id-token: write`, `sigstore/cosign-installer`).
-   - **`gaming` / `gaming-nvidia` / `Containerfile.kernel` CI deferment:**
-     Kept out of `.github/workflows/build.yml` for now (while keeping local
-     `just build-kernel-cache`, `just build gaming`, and
-     `just build gaming-nvidia` intact). Re-enable CI builds for the gaming
-     flavors once upstream prebuilt OGC Fedora RPMs
-     (`ghcr.io/opengamingcollective/kernel-packages-fedora`) include the btrfs
-     `fs-verity` partial-folio fix (`dcf8811f63af`, expected in Linux `7.4+` /
-     `7.4.1-ogc*` or an upstream `7.3.x` backport), eliminating the need to
-     compile OGC from source in SaaS CI.
+   - **`gaming` / `gaming-nvidia` CI update (2026-12-10):** `OpenGamingCollective/linux`
+     `v7.3.8-ogc1` (`7.3.8-ogc1.1.fc44`) landed the `btrfs` `fs-verity` partial-folio
+     fix (`fsverity_verify_blocks()`), so `Containerfile.kernel` and source kernel
+     compilation were removed. `.github/workflows/build.yml` now builds and
+     publishes `work`, `gaming`, and `gaming-nvidia` in a parallel matrix via
+     `scripts/ci-build-image.sh` (including `workflow_dispatch` `:test-<slug>`
+     prerelease branch builds for bare-metal verification before merging).
    - `renovate.json` configures Mend Renovate (GitHub App) to group
-     `BASE_IMAGE` (synced across `Containerfile` and `Containerfile.kernel`),
-     `BREW_IMAGE`, and `COMMON_IMAGE` daily, track `UUPD_VERSION`/`UUPD_SHA256`
-     via `github-release-attachments`, and auto-merge green PRs (`automerge: true`,
-     `platformAutomerge: true`).
+     `BASE_IMAGE`, `BREW_IMAGE`, and `COMMON_IMAGE` daily with auto-merge,
+     group `AKMODS_IMAGE` and `AKMODS_NVIDIA_IMAGE` weekly for manual review
+     alongside `NVIDIA_DRIVER_VERSION`/`NVIDIA_RUN_SHA256`, and track
+     `UUPD_VERSION`/`UUPD_SHA256` via `github-release-attachments`.
 5. **Milestone 3B — ADR-0001 install media, Ventoy UEFI hybrid ISO, TPM2 LUKS2, OEM `cosmic-initial-setup`, branding, & hardware validation [In Progress]:**
    - Base OS adds `cryptsetup`, `tpm2-tools`, `plymouth` (+ `plymouth-system-theme`,
      `plymouth-theme-spinner`), `tpm2-tss` dracut support, `fastfetch` + imported
@@ -722,9 +722,6 @@ Explicit triggers to introduce a nested OCI package factory
 
 Still pending after Milestone 3B implementation:
 
-- Re-enabling `gaming` / `gaming-nvidia` in `.github/workflows/build.yml` once upstream
-  prebuilt OGC Fedora RPMs (`ghcr.io/opengamingcollective/kernel-packages-fedora`)
-  ship `dcf8811f63af`.
 - Bare-metal hardware validation on physical NVIDIA Turing+ / AMD / Intel hardware
   following [docs/hardware-validation.md](hardware-validation.md).
 

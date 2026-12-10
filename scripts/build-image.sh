@@ -4,7 +4,6 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 
-./scripts/check-pins.sh
 # CI runners can check out repositories with permissive umasks (e.g., 0777/0666) and Fedora user umask is 0002;
 # strip group/world write bits before COPY system_files/ so RPM-owned dirs and systemd units stay clean.
 chmod -R go-w system_files
@@ -34,20 +33,7 @@ build_args=(
     --build-arg "IMAGE_CREATED=${IMAGE_CREATED}"
 )
 
-if [[ "${FLAVOR}" == "gaming" || "${FLAVOR}" == "gaming-nvidia" ]]; then
-    if [[ -z "${KERNEL_CACHE_IMAGE:-}" ]]; then
-        cache_tag="$(./scripts/kernel-cache-tag.sh)"
-        KERNEL_CACHE_IMAGE="localhost/gelatinous-kernel-cache:${cache_tag}"
-    fi
-    if ! podman image exists "${KERNEL_CACHE_IMAGE}"; then
-        echo "ERROR: kernel cache image '${KERNEL_CACHE_IMAGE}' not found; run ./scripts/build-kernel-cache.sh first" >&2
-        exit 1
-    fi
-    build_args+=(--build-arg "KERNEL_CACHE_IMAGE=${KERNEL_CACHE_IMAGE}")
-    echo "Building ${REF} (FLAVOR=${FLAVOR}, KERNEL_CACHE=${KERNEL_CACHE_IMAGE}, ENABLE_SSHD=${ENABLE_SSHD}, VERSION=${VERSION}, SHA=${SHA_HEAD:0:12})..."
-else
-    echo "Building ${REF} (FLAVOR=${FLAVOR}, ENABLE_SSHD=${ENABLE_SSHD}, VERSION=${VERSION}, SHA=${SHA_HEAD:0:12})..."
-fi
+echo "Building ${REF} (FLAVOR=${FLAVOR}, ENABLE_SSHD=${ENABLE_SSHD}, VERSION=${VERSION}, SHA=${SHA_HEAD:0:12})..."
 
 podman build \
     "${build_args[@]}" \
