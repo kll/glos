@@ -30,6 +30,54 @@ install -d -o "${user}" -g "${user}" "${home}/.config"
 install -o "${user}" -g "${user}" -m 0644 /dev/null "${home}/.config/cosmic-initial-setup-done"
 restorecon -RF "${home}" 2>/dev/null || true
 
+lock_iso_backing_disks() {
+    local backing_file="/run/gelatinous-live/backing-disks"
+    [[ -f /run/gelatinous-live/iso-dev ]] || return 0
+
+    if [[ ! -s "${backing_file}" ]]; then
+        /usr/libexec/gelatinous-live-iso --resolve-backing-disks "$(cat /run/gelatinous-live/iso-dev)" > "${backing_file}"
+    fi
+    if [[ ! -s "${backing_file}" ]]; then
+        echo "ERROR: could not determine backing disk(s) for live ISO $(cat /run/gelatinous-live/iso-dev)" >&2
+        exit 1
+    fi
+
+    local disk="" disk_sys="" hex_maj="" hex_min="" part_flag="" part_name="" part_dev=""
+    while IFS= read -r disk; do
+        [[ -n "${disk}" ]] || continue
+        if [[ ! -b "${disk}" ]]; then
+            echo "ERROR: resolved live ISO backing disk '${disk}' is not a block device" >&2
+            exit 1
+        fi
+        disk_sys="$(basename "$(readlink -f "${disk}")")"
+        if read -r hex_maj hex_min < <(stat -Lc '%t %T' "${disk}" 2>/dev/null || true) && [[ -n "${hex_maj}" && -n "${hex_min}" ]]; then
+            if [[ -e "/sys/dev/block/$((16#${hex_maj})):$((16#${hex_min}))" ]]; then
+                disk_sys="$(basename "$(readlink -f "/sys/dev/block/$((16#${hex_maj})):$((16#${hex_min}))")")"
+            fi
+        fi
+        if [[ "$(cat "/sys/class/block/${disk_sys}/ro" 2>/dev/null || true)" != "1" ]]; then
+            blockdev --setro "${disk}"
+        fi
+        shopt -s nullglob
+        for part_flag in "/sys/class/block/${disk_sys}"/*/partition; do
+            part_name="$(basename "$(dirname "${part_flag}")")"
+            part_dev="/dev/${part_name//!//}"
+            if [[ -b "${part_dev}" && "$(cat "/sys/class/block/${part_name}/ro" 2>/dev/null || true)" != "1" ]]; then
+                blockdev --setro "${part_dev}" || true
+            fi
+        done
+        shopt -u nullglob
+        udevadm trigger --action=change "${disk}" || true
+        udevadm settle --timeout=15 || true
+        if [[ "$(cat "/sys/class/block/${disk_sys}/ro" 2>/dev/null || true)" != "1" ]]; then
+            echo "ERROR: failed to lock live ISO backing disk ${disk} read-only (ro=$(cat "/sys/class/block/${disk_sys}/ro" 2>/dev/null || echo unknown))" >&2
+            exit 1
+        fi
+        echo "Locked live ISO backing disk read-only: ${disk}"
+    done < "${backing_file}"
+}
+
+lock_iso_backing_disks
 /usr/libexec/gelatinous-live-definitions
 
 install -d /etc/xdg/autostart /usr/local/share/applications
