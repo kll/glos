@@ -4,6 +4,129 @@
 # block copies work identically across UEFI CD-ROM, raw USB .iso, and Ventoy.
 set -euo pipefail
 
+SYSFS_BLOCK_ROOT="${SYSFS_BLOCK_ROOT:-/sys/class/block}"
+SYSFS_DEV_BLOCK_ROOT="${SYSFS_DEV_BLOCK_ROOT:-/sys/dev/block}"
+DEV_ROOT="${DEV_ROOT:-/dev}"
+
+block_sysname_from_dev() {
+    local dev="$1" resolved="" hex_maj="" hex_min="" maj="" min="" sys_node=""
+    resolved="$(readlink -f "${dev}" 2>/dev/null || printf '%s' "${dev}")"
+    if [[ -b "${resolved}" ]]; then
+        if read -r hex_maj hex_min < <(stat -Lc '%t %T' "${resolved}" 2>/dev/null || true) && [[ -n "${hex_maj}" && -n "${hex_min}" ]]; then
+            maj=$((16#${hex_maj}))
+            min=$((16#${hex_min}))
+            if [[ -e "${SYSFS_DEV_BLOCK_ROOT}/${maj}:${min}" ]]; then
+                sys_node="$(readlink -f "${SYSFS_DEV_BLOCK_ROOT}/${maj}:${min}" 2>/dev/null || true)"
+                if [[ -n "${sys_node}" ]]; then
+                    basename "${sys_node}"
+                    return 0
+                fi
+            fi
+        fi
+    fi
+
+    local dev_root_real="" rel="" prefix=""
+    dev_root_real="$(readlink -f "${DEV_ROOT}" 2>/dev/null || printf '%s' "${DEV_ROOT}")"
+    for prefix in "${DEV_ROOT%/}/" "${dev_root_real%/}/"; do
+        if [[ "${resolved}" == "${prefix}"* ]]; then
+            rel="${resolved#"${prefix}"}"
+            break
+        elif [[ "${dev}" == "${prefix}"* ]]; then
+            rel="${dev#"${prefix}"}"
+            break
+        fi
+    done
+    if [[ -n "${rel}" ]]; then
+        rel="${rel//\//!}"
+        if [[ -d "${SYSFS_BLOCK_ROOT}/${rel}" ]]; then
+            printf '%s\n' "${rel}"
+            return 0
+        fi
+    fi
+    if [[ -d "${SYSFS_BLOCK_ROOT}/$(basename "${resolved}")" ]]; then
+        basename "${resolved}"
+        return 0
+    fi
+    return 1
+}
+
+resolve_backing_disks() {
+    local start_dev="$1" start_name=""
+    start_name="$(block_sysname_from_dev "${start_dev}" || true)"
+    [[ -n "${start_name}" ]] || return 0
+
+    local -a queue=("${start_name}")
+    declare -A visited=()
+    declare -A whole_disks=()
+    local idx=0
+
+    while (( idx < ${#queue[@]} )); do
+        local cur="${queue[$idx]}"
+        idx=$((idx + 1))
+        [[ -z "${visited[${cur}]:-}" ]] || continue
+        visited["${cur}"]=1
+
+        local slaves_dir="${SYSFS_BLOCK_ROOT}/${cur}/slaves"
+        local -a slaves=()
+        if [[ -d "${slaves_dir}" ]]; then
+            shopt -s nullglob
+            slaves=("${slaves_dir}"/*)
+            shopt -u nullglob
+        fi
+
+        if [[ ${#slaves[@]} -gt 0 ]]; then
+            local slave
+            for slave in "${slaves[@]}"; do
+                [[ -e "${slave}" || -L "${slave}" ]] || continue
+                queue+=("$(basename "${slave}")")
+            done
+            continue
+        fi
+
+        if [[ "${cur}" == loop* ]]; then
+            local bf_path="${SYSFS_BLOCK_ROOT}/${cur}/loop/backing_file"
+            if [[ -f "${bf_path}" ]] && command -v findmnt >/dev/null 2>&1; then
+                local bf="" mnt_src="" parent_sys=""
+                bf="$(cat "${bf_path}" 2>/dev/null || true)"
+                if [[ -n "${bf}" ]]; then
+                    mnt_src="$(findmnt -n -T "${bf}" -o SOURCE 2>/dev/null | head -n1 || true)"
+                    mnt_src="${mnt_src%%\[*}"
+                    if [[ -n "${mnt_src}" ]]; then
+                        parent_sys="$(block_sysname_from_dev "${mnt_src}" || true)"
+                        if [[ -n "${parent_sys}" ]]; then
+                            queue+=("${parent_sys}")
+                        fi
+                    fi
+                fi
+            fi
+            continue
+        fi
+
+        local disk_name="${cur}"
+        if [[ -e "${SYSFS_BLOCK_ROOT}/${cur}/partition" ]]; then
+            local real_parent=""
+            real_parent="$(readlink -f "${SYSFS_BLOCK_ROOT}/${cur}/.." 2>/dev/null || true)"
+            if [[ -n "${real_parent}" && "${real_parent}" != "${SYSFS_BLOCK_ROOT}" ]]; then
+                disk_name="$(basename "${real_parent}")"
+            fi
+        fi
+
+        local disk_dev="${DEV_ROOT%/}/${disk_name//!//}"
+        if [[ -e "${disk_dev}" ]]; then
+            whole_disks["${disk_dev}"]=1
+        fi
+    done
+
+    if [[ ${#whole_disks[@]} -gt 0 ]]; then
+        printf '%s\n' "${!whole_disks[@]}" | LC_ALL=C sort -u
+    fi
+}
+
+if [[ "${1:-}" == "--resolve-backing-disks" ]]; then
+    resolve_backing_disks "${2:?usage: gelatinous-live-iso --resolve-backing-disks DEV}"
+    exit 0
+fi
+
 iso_label=""
 root_uuid=""
 read -r -a cmdline </proc/cmdline
@@ -85,6 +208,34 @@ loop_dev="$(losetup --find --show --read-only --partscan "${raw_disk}")"
 
 printf '%s\n' "${loop_dev}" > /run/gelatinous-live/iso-loop
 printf '%s\n' "${iso_dev}" > /run/gelatinous-live/iso-dev
+
+# Lock every whole physical disk backing the live ISO read-only so systemd-repart
+# (BLOCKDEV_LIST_IGNORE_READ_ONLY) never offers the Ventoy/live USB as an install target.
+mapfile -t backing_disks < <(resolve_backing_disks "${iso_dev}")
+if [[ "${#backing_disks[@]}" -gt 0 ]]; then
+    printf '%s\n' "${backing_disks[@]}" > /run/gelatinous-live/backing-disks
+else
+    : > /run/gelatinous-live/backing-disks
+fi
+
+for disk in "${backing_disks[@]}"; do
+    [[ -b "${disk}" ]] || continue
+    disk_sys="$(block_sysname_from_dev "${disk}" || true)"
+    [[ -n "${disk_sys}" ]] || disk_sys="${disk#"${DEV_ROOT%/}/"}"
+    if [[ "$(cat "${SYSFS_BLOCK_ROOT}/${disk_sys}/ro" 2>/dev/null || true)" != "1" ]]; then
+        blockdev --setro "${disk}" || true
+    fi
+    shopt -s nullglob
+    for part_flag in "${SYSFS_BLOCK_ROOT}/${disk_sys}"/*/partition; do
+        part_name="$(basename "$(dirname "${part_flag}")")"
+        part_dev="${DEV_ROOT%/}/${part_name//!//}"
+        if [[ -b "${part_dev}" && "$(cat "${SYSFS_BLOCK_ROOT}/${part_name}/ro" 2>/dev/null || true)" != "1" ]]; then
+            blockdev --setro "${part_dev}" || true
+        fi
+    done
+    shopt -u nullglob
+    udevadm trigger --action=change "${disk}" || true
+done
 if [[ "${is_ventoy}" == "1" ]]; then
     : > /run/gelatinous-live/ventoy
     # Ventoy's dracut pre-pivot hooks (e.g. 99-ventoy-udev-rules.sh) write files

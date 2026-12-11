@@ -291,4 +291,84 @@ if not has_akmods_group:
 print("Renovate OGC akmods group rule check passed.")
 PY
 
+python3 - "${REPO_ROOT}/iso/raw/src/usr/libexec/gelatinous-live-iso" <<'PY'
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+script = sys.argv[1]
+tmp = Path(tempfile.mkdtemp(prefix="gelatinous-backing-test-")).resolve()
+try:
+    dev = tmp / "dev"
+    devices = tmp / "devices"
+    blk = tmp / "sys_class_block"
+    dev_blk = tmp / "sys_dev_block"
+    for p in (dev / "mapper", dev / "disk" / "by-label", blk, dev_blk):
+        p.mkdir(parents=True)
+
+    for node in ("sda", "sda1", "nvme0n1", "nvme0n1p1", "sr0", "dm-0"):
+        (dev / node).touch()
+
+    (devices / "sda" / "sda1").mkdir(parents=True)
+    (devices / "sda" / "sda1" / "partition").write_text("1\n", encoding="utf-8")
+    (devices / "nvme0n1" / "nvme0n1p1").mkdir(parents=True)
+    (devices / "nvme0n1" / "nvme0n1p1" / "partition").write_text("1\n", encoding="utf-8")
+    (devices / "sr0").mkdir(parents=True)
+    (devices / "dm-0" / "slaves").mkdir(parents=True)
+
+    (blk / "sda").symlink_to(devices / "sda")
+    (blk / "sda1").symlink_to(devices / "sda" / "sda1")
+    (blk / "nvme0n1").symlink_to(devices / "nvme0n1")
+    (blk / "nvme0n1p1").symlink_to(devices / "nvme0n1" / "nvme0n1p1")
+    (blk / "sr0").symlink_to(devices / "sr0")
+    (blk / "dm-0").symlink_to(devices / "dm-0")
+
+    (dev / "mapper" / "ventoy").symlink_to(dev / "dm-0")
+    label_link = dev / "disk" / "by-label" / "GLOS"
+
+    env = os.environ.copy()
+    env["SYSFS_BLOCK_ROOT"] = str(blk)
+    env["SYSFS_DEV_BLOCK_ROOT"] = str(dev_blk)
+    env["DEV_ROOT"] = str(dev)
+
+    def set_slaves(*names):
+        slaves_dir = devices / "dm-0" / "slaves"
+        for child in slaves_dir.iterdir():
+            child.unlink()
+        for name in names:
+            (slaves_dir / name).symlink_to(blk / name)
+
+    def resolve(arg):
+        out = subprocess.check_output(
+            [script, "--resolve-backing-disks", str(arg)],
+            env=env,
+            text=True,
+        )
+        return [line.strip() for line in out.splitlines() if line.strip()]
+
+    set_slaves("sda1")
+    assert resolve(dev / "mapper" / "ventoy") == [str(dev / "sda")], "Ventoy dm-0 -> sda1 failed"
+
+    set_slaves("sda")
+    assert resolve(dev / "mapper" / "ventoy") == [str(dev / "sda")], "Ventoy dm-0 -> sda failed"
+
+    set_slaves("nvme0n1p1")
+    assert resolve(dev / "mapper" / "ventoy") == [str(dev / "nvme0n1")], "Ventoy dm-0 -> nvme0n1p1 failed"
+
+    label_link.symlink_to(dev / "sda")
+    assert resolve(label_link) == [str(dev / "sda")], "Direct dd whole-disk USB failed"
+
+    label_link.unlink()
+    label_link.symlink_to(dev / "sda1")
+    assert resolve(label_link) == [str(dev / "sda")], "Direct dd partition USB failed"
+
+    assert resolve(dev / "sr0") == [str(dev / "sr0")], "CD-ROM sr0 failed"
+    print("gelatinous-live-iso backing-disk resolution tests passed (6 topologies).")
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
+PY
+
 echo "All static checks passed."

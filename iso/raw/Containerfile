@@ -161,6 +161,7 @@ RUN set -euxo pipefail; \
         usr/lib/systemd/system/bootc-root-setup.service \
         usr/lib/bootc/initramfs-setup \
         usr/lib64/cryptsetup/libcryptsetup-token-systemd-tpm2.so \
+        usr/bin/blockdev \
         usr/bin/losetup \
         usr/bin/blkid \
         usr/bin/dmsetup \
