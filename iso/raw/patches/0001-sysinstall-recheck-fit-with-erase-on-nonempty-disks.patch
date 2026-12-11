@@ -1,0 +1,65 @@
+From: Gelatinous OS <noreply@github.com>
+Subject: [PATCH] sysinstall: recheck fit with erase=true on non-empty or DiskTooSmall disks
+
+When `systemd-repart` runs a dry run with `empty=allow`, existing partitions
+whose Type= matches a definition (such as a prior Linux or Gelatinous OS
+install's ESP, /boot, or root-x86-64 partition) are treated as non-foreign
+(`foreign_size = 0`). If the new definitions request larger ESP/boot sizes or
+cannot fit in place, `determine_auto_size()` plus `minimal_size - foreign_size`
+can exceed the physical disk size and return `io.systemd.Repart.DiskTooSmall`,
+causing frontends like gnome-setup to list multi-TB disks under Unusable Disks.
+
+Conversely, if the existing partitions happen to match the new sizes, `empty=allow`
+can report `EnoughFreeSpace` and skip overwriting existing blocks.
+
+Re-probe with `erase=true` (`empty=force`) whenever `empty=allow` reports
+`DiskTooSmall` or `EnoughFreeSpace` on a non-empty disk, reporting
+`InsufficientFreeSpace` (offering Erase & Install) whenever an erased install
+fits and `DiskTooSmall` only when the disk is genuinely too small even empty.
+
+diff --git a/src/sysinstall/sysinstall.c b/src/sysinstall/sysinstall.c
+index df59a04..21f8588 100644
+--- a/src/sysinstall/sysinstall.c
++++ b/src/sysinstall/sysinstall.c
+@@ -1938,6 +1938,41 @@ static int fetch_candidate_devices_reply(
+                         n_partitions = UINT64_MAX;
+         }
+ 
++        /* systemd-repart's empty=allow dry-run treats existing partitions that match a definition's
++         * Type= (e.g. a prior Linux/Gelatinous OS install's ESP, /boot, or root) as non-foreign,
++         * which can make minimal_size - foreign_size exceed the disk size and report DiskTooSmall
++         * on multi-TB drives, or succeed without copying new blocks. Re-probe with erase=true
++         * (empty=force) whenever empty=allow reports DiskTooSmall or the disk is not provably
++         * empty so frontends offer full erase-and-install whenever the OS fits on an erased disk. */
++        if (fit == DEVICE_FIT_DISK_TOO_SMALL ||
++            (fit == DEVICE_FIT_ENOUGH_FREE_SPACE && n_partitions != 0)) {
++                uint64_t erase_min_size = UINT64_MAX, erase_current_size = UINT64_MAX,
++                        erase_need_free = UINT64_MAX, erase_n_partitions = UINT64_MAX;
++                int er = invoke_repart(
++                                &context->dry_run_repart_link,
++                                p.node,
++                                /* erase= */ true,
++                                /* dry_run= */ true,
++                                context->definitions,
++                                &erase_min_size,
++                                &erase_current_size,
++                                &erase_need_free,
++                                &erase_n_partitions);
++                if (er >= 0) {
++                        fit = DEVICE_FIT_INSUFFICIENT_FREE_SPACE;
++                        min_size = erase_min_size;
++                        if (erase_current_size != UINT64_MAX)
++                                current_size = erase_current_size;
++                        need_free = UINT64_MAX;
++                } else if (er == -E2BIG || er == -ENOSPC) {
++                        fit = DEVICE_FIT_DISK_TOO_SMALL;
++                        if (erase_min_size != UINT64_MAX)
++                                min_size = erase_min_size;
++                        if (erase_current_size != UINT64_MAX)
++                                current_size = erase_current_size;
++                }
++        }
++
+         r = sd_json_buildo(&v,
+                         SD_JSON_BUILD_PAIR_STRING("node", p.node),
+                         JSON_BUILD_PAIR_STRV_NON_EMPTY("symlinks", p.symlinks),

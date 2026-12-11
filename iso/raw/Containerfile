@@ -12,7 +12,8 @@ ARG BUILDER_IMAGE=registry.fedoraproject.org/fedora:44@sha256:cf8ee9c9b81ace2c8f
 FROM ${BUILDER_IMAGE} AS sysinstall
 ARG SYSTEMD_REPO=https://github.com/hanthor/systemd.git
 ARG SYSTEMD_REF=04591afb2a1307586683591da8f9d87c315fea27
-RUN dnf -y install --setopt=install_weak_deps=False \
+RUN --mount=type=bind,source=iso/raw/patches/0001-sysinstall-recheck-fit-with-erase-on-nonempty-disks.patch,target=/tmp/0001-sysinstall-recheck-fit-with-erase-on-nonempty-disks.patch,ro \
+    dnf -y install --setopt=install_weak_deps=False \
         git gcc meson ninja-build gperf diffutils patchelf pkgconf-pkg-config python3-jinja2 \
         libcap-devel libmount-devel libblkid-devel libfdisk-devel cryptsetup-devel \
         openssl-devel tpm2-tss-devel libxcrypt-devel libselinux-devel libseccomp-devel && \
@@ -21,6 +22,7 @@ RUN dnf -y install --setopt=install_weak_deps=False \
     git -C /src fetch -q --depth 1 "${SYSTEMD_REPO}" "${SYSTEMD_REF}" && \
     git -C /src checkout -q FETCH_HEAD && \
     test "$(git -C /src rev-parse HEAD)" = "${SYSTEMD_REF}" && \
+    git -C /src apply /tmp/0001-sysinstall-recheck-fit-with-erase-on-nonempty-disks.patch && \
     meson setup /build /src --prefix=/usr --libdir=/usr/lib64 --buildtype=release \
         -Dmode=release -Dshared-lib-tag=gelatinous-sysinstall -Dtests=false -Dman=disabled -Dhtml=disabled \
         -Dbootloader=disabled -Dukify=disabled -Dtranslations=false -Dpolkit=enabled \
@@ -161,6 +163,7 @@ RUN set -euxo pipefail; \
         usr/lib/systemd/system/bootc-root-setup.service \
         usr/lib/bootc/initramfs-setup \
         usr/lib64/cryptsetup/libcryptsetup-token-systemd-tpm2.so \
+        usr/bin/blockdev \
         usr/bin/losetup \
         usr/bin/blkid \
         usr/bin/dmsetup \

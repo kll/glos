@@ -7,14 +7,8 @@ default:
 check:
     ./scripts/check-static.sh
 
-test-contract flavor="work" ref="localhost/gelatinous-work:dev":
+test-contract flavor="work" ref="":
     ./scripts/test-image-contract.sh "{{ flavor }}" "{{ ref }}"
-
-kernel-cache-tag:
-    ./scripts/kernel-cache-tag.sh
-
-build-kernel-cache:
-    ./scripts/build-kernel-cache.sh
 
 build flavor="work":
     IMAGE_NAME="{{ image_name }}-{{ flavor }}" IMAGE_TAG="{{ tag }}" ./scripts/build-image.sh "{{ flavor }}"
@@ -22,10 +16,10 @@ build flavor="work":
 build-debug flavor="work":
     ENABLE_SSHD=1 IMAGE_NAME="{{ image_name }}-{{ flavor }}" IMAGE_TAG=vm-test ./scripts/build-image.sh "{{ flavor }}"
 
-build-all: build-kernel-cache
-    ./scripts/build-image.sh work
-    ./scripts/build-image.sh gaming
-    ./scripts/build-image.sh gaming-nvidia
+build-all:
+    IMAGE_TAG="{{ tag }}" ./scripts/build-image.sh work
+    IMAGE_TAG="{{ tag }}" ./scripts/build-image.sh gaming
+    IMAGE_TAG="{{ tag }}" ./scripts/build-image.sh gaming-nvidia
 
 disk ref="localhost/gelatinous-work:vm-test":
     ./scripts/build-disk.sh "{{ ref }}"

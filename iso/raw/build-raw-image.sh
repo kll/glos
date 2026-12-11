@@ -35,17 +35,8 @@ fi
 
 if [[ -z "${TARGET_IMGREF:-}" ]]; then
     case "${FLAVOR}" in
-        work)
-            TARGET_IMGREF="ghcr.io/kll/glos/work:latest"
-            ;;
-        gaming|gaming-nvidia)
-            if [[ "${ALLOW_UNPUBLISHED_TARGET:-0}" == "1" ]]; then
-                TARGET_IMGREF="ghcr.io/kll/glos/${FLAVOR}:latest"
-                echo "WARNING: CI does not publish ${FLAVOR}; ALLOW_UNPUBLISHED_TARGET=1 set TARGET_IMGREF=${TARGET_IMGREF} (bootc upgrade will fail offline)" >&2
-            else
-                echo "ERROR: CI does not publish ghcr.io/kll/glos/${FLAVOR}; pass TARGET_IMGREF=<registry-ref> (or ALLOW_UNPUBLISHED_TARGET=1 for local/offline testing)" >&2
-                exit 1
-            fi
+        work|gaming|gaming-nvidia)
+            TARGET_IMGREF="ghcr.io/kll/glos/${FLAVOR}:latest"
             ;;
     esac
 fi

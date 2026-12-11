@@ -331,6 +331,13 @@ launch_qemu() {
                 -device "scsi-cd,bus=scsi0.0,drive=cd0,bootindex=1"
                 -drive "file=${TARGET_DISK},format=raw,if=virtio"
             )
+        elif [[ "${IS_ISO}" == "1" ]]; then
+            # Attach live USB ISO writable in guest via snapshot=on (host .iso stays untouched)
+            # so E2E verifies backing USB disks are locked ro=1 and hidden from sysinstall.
+            args+=(
+                -drive "file=${DISK_ABS},format=raw,snapshot=on,if=virtio"
+                -drive "file=${TARGET_DISK},format=raw,if=virtio"
+            )
         else
             args+=(
                 -drive "file=${DISK_ABS},format=raw,readonly=on,if=virtio"
@@ -839,6 +846,50 @@ fi || {
     echo "ERROR: live sysinstall sockets or repart definitions check failed" >&2
     exit 1
 }
+
+if [[ "${IS_ISO}" == "1" ]]; then
+    backing_list="$(ssh_vm '
+        set -euo pipefail
+        test -s /run/gelatinous-live/backing-disks
+        cat /run/gelatinous-live/backing-disks
+        while IFS= read -r bd; do
+            [[ -n "${bd}" ]] || continue
+            [[ -b "${bd}" ]] || { echo "ERROR: backing disk ${bd} is not a block device" >&2; exit 1; }
+            read -r hex_maj hex_min < <(stat -Lc "%t %T" "${bd}")
+            bd_sys="$(basename "$(readlink -f "/sys/dev/block/$((16#${hex_maj})):$((16#${hex_min}))")")"
+            ro_val="$(cat "/sys/class/block/${bd_sys}/ro")"
+            [[ "${ro_val}" == "1" ]] || { echo "ERROR: backing disk ${bd} (${bd_sys}) ro=${ro_val}, expected 1" >&2; exit 1; }
+        done < /run/gelatinous-live/backing-disks
+    ')" || {
+        echo "ERROR: live ISO backing disk protection check failed" >&2
+        exit 1
+    }
+    mapfile -t backing_disks < <(printf '%s\n' "${backing_list}" | sed '/^$/d')
+    [[ ${#backing_disks[@]} -gt 0 ]] || {
+        echo "ERROR: /run/gelatinous-live/backing-disks was empty" >&2
+        exit 1
+    }
+    cands="$(ssh_vm 'varlinkctl call --collect --json=short /run/systemd/io.systemd.SysInstall io.systemd.SysInstall.ListCandidateDevices '\''{"definitions":["/run/gelatinous-live/repart.d"]}'\''')" || {
+        echo "ERROR: SysInstall.ListCandidateDevices check failed" >&2
+        exit 1
+    }
+    python3 - "${TARGET_DEV}" "${cands}" "${backing_disks[@]}" <<'PY'
+import json, sys
+
+target_node = f"/dev/{sys.argv[1]}"
+raw = sys.argv[2]
+backing = set(sys.argv[3:])
+parsed = json.loads(raw)
+items = parsed if isinstance(parsed, list) else [parsed]
+nodes = {item.get("node") for item in items if isinstance(item, dict) and item.get("node")}
+print(f"SysInstall candidate devices: {sorted(nodes)} (backing_ro={sorted(backing)})")
+if target_node not in nodes:
+    sys.exit(f"ERROR: expected target {target_node} in candidate devices {sorted(nodes)}")
+overlap = nodes & backing
+if overlap:
+    sys.exit(f"ERROR: live backing disk(s) {sorted(overlap)} leaked into candidate devices {sorted(nodes)}")
+PY
+fi
 
 disk_coords=""
 for _ in $(seq 1 15); do

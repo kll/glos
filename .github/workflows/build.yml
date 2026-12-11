@@ -1,12 +1,12 @@
-# Milestone 3A: GitHub Actions workflow for the `work` flavor (`ghcr.io/kll/glos/work`).
+# GitHub Actions workflow for Gelatinous OS (`work`, `gaming`, `gaming-nvidia` on GHCR).
 #
-# Containerfile.kernel, `gaming`, and `gaming-nvidia` are intentionally deferred from CI until
-# upstream prebuilt OGC Fedora RPMs (`ghcr.io/opengamingcollective/kernel-packages-fedora`) include
-# the btrfs fs-verity partial-folio fix (`dcf8811f63af`, expected in Linux 7.4+ / 7.4.1-ogc* or an
-# upstream 7.3.x backport). Local `just build-kernel-cache`, `just build gaming`, and
-# `just build gaming-nvidia` paths remain intact for manual builds and QEMU verification.
+# - PRs run lint-static + validation-only sequential shared-cache builds (PUBLISH_MODE=none).
+# - `main` pushes, daily schedules (07:00 UTC), and `workflow_dispatch` on `main` publish
+#   `:sha-<short>`, `:YYYYMMDD`, and `:latest` tags and sign digests with keyless OIDC Cosign.
+# - `workflow_dispatch` on a non-main branch publishes prerelease `:test-<slug>` and
+#   `:test-<slug>-sha-<short>` tags (never touching `:latest`) for bare-metal hardware testing.
 
-name: Build work image
+name: Build images
 
 on:
   push:
@@ -18,6 +18,24 @@ on:
   schedule:
     - cron: '0 7 * * *'
   workflow_dispatch:
+    inputs:
+      flavor:
+        description: 'Flavor(s) to build'
+        type: choice
+        default: all
+        options:
+          - all
+          - work
+          - gaming
+          - gaming-nvidia
+      publish_prerelease:
+        description: 'Publish test-<branch> prerelease tag(s) when run from a non-main branch'
+        type: boolean
+        default: true
+      tag_slug:
+        description: 'Optional custom suffix for test-<slug> prerelease tag (defaults to sanitized branch name)'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -37,6 +55,10 @@ jobs:
     name: Static checks
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      flavors: ${{ steps.plan-build.outputs.flavors }}
+      publish_mode: ${{ steps.plan-build.outputs.publish_mode }}
+      prerelease_slug: ${{ steps.plan-build.outputs.prerelease_slug }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -44,19 +66,63 @@ jobs:
       - name: Run static checks
         run: ./scripts/check-static.sh
 
-  build-work:
-    name: Build & test work image
+      - name: Plan build flavors and publish mode
+        id: plan-build
+        env:
+          INPUT_FLAVOR: ${{ inputs.flavor }}
+          INPUT_PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
+          INPUT_TAG_SLUG: ${{ inputs.tag_slug }}
+        run: |
+          set -euo pipefail
+          flavor="${INPUT_FLAVOR:-all}"
+          if [[ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" ]]; then
+            flavor="all"
+          fi
+          case "${flavor}" in
+            all)
+              flavors='work gaming gaming-nvidia'
+              ;;
+            work|gaming|gaming-nvidia)
+              flavors="${flavor}"
+              ;;
+            *)
+              echo "ERROR: unsupported flavor input '${flavor}'" >&2
+              exit 1
+              ;;
+          esac
+
+          publish_mode="none"
+          prerelease_slug=""
+          if [[ "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
+            if [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
+              publish_mode="release"
+            elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${INPUT_PUBLISH_PRERELEASE:-true}" != "false" ]]; then
+              publish_mode="prerelease"
+              raw_slug="${INPUT_TAG_SLUG:-${GITHUB_REF_NAME}}"
+              prerelease_slug="$(printf '%s' "${raw_slug}" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/-+/-/g; s/^[._-]+//; s/[._-]+$//' | cut -c1-64 | sed -E 's/[._-]+$//')"
+              if [[ ! "${prerelease_slug}" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]]; then
+                echo "ERROR: sanitized prerelease slug '${prerelease_slug}' (from '${raw_slug}') is empty or invalid" >&2
+                exit 1
+              fi
+            fi
+          fi
+
+          {
+            echo "flavors=${flavors}"
+            echo "publish_mode=${publish_mode}"
+            echo "prerelease_slug=${prerelease_slug}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Planned flavors='${flavors}', publish_mode=${publish_mode}, prerelease_slug=${prerelease_slug:-<none>}"
+
+  build:
+    name: Build & test images
     runs-on: ubuntu-24.04
     needs:
       - lint-static
-    timeout-minutes: 60
+    timeout-minutes: 90
     permissions:
       contents: read
       packages: write
-    outputs:
-      work_image_repo: ${{ steps.publish-env.outputs.work_image_repo }}
-      work_image_digest: ${{ steps.publish-env.outputs.work_image_digest }}
-      work_image_ref: ${{ steps.publish-env.outputs.work_image_ref }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -65,29 +131,38 @@ jobs:
         run: |
           set -euo pipefail
           df -h /
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /usr/local/lib/android \
-            /opt/ghc \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/boost \
-            /usr/local/share/powershell \
-            /opt/az \
-            /usr/local/graalvm \
-            /usr/local/.ghcup \
-            /usr/share/swift
-          docker system prune -af || true
-          df -h /
+          avail_gb="$(df -BG --output=avail / | tail -n1 | tr -dc '0-9')"
+          if [[ -n "${avail_gb}" ]] && (( avail_gb < 45 )); then
+            echo "Free disk (${avail_gb}G) < 45G; reclaiming runner toolchains..."
+            sudo rm -rf \
+              /usr/share/dotnet \
+              /usr/local/lib/android \
+              /opt/ghc \
+              /opt/hostedtoolcache/CodeQL \
+              /usr/local/share/boost \
+              /usr/local/share/powershell \
+              /opt/az \
+              /usr/local/graalvm \
+              /usr/local/.ghcup \
+              /usr/share/swift
+            docker system prune -af || true
+            df -h /
+          else
+            echo "Free disk (${avail_gb:-unknown}G) >= 45G; skipping runner toolchain cleanup."
+          fi
 
-      - name: Build, test, and push work image
+      - name: Build, test, and push images
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FLAVORS: ${{ needs.lint-static.outputs.flavors }}
+          PUBLISH_MODE: ${{ needs.lint-static.outputs.publish_mode }}
+          PRERELEASE_SLUG: ${{ needs.lint-static.outputs.prerelease_slug }}
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF}" == "refs/heads/main" && "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
-            PUBLISH=1
-          else
-            PUBLISH=0
+          read -r -a flavor_args <<< "${FLAVORS}"
+          if [[ ${#flavor_args[@]} -eq 0 ]]; then
+            echo "ERROR: no flavors planned in FLAVORS='${FLAVORS}'" >&2
+            exit 1
           fi
 
           STORAGE_DIR="/var/tmp/podman-storage"
@@ -95,7 +170,7 @@ jobs:
           sudo mkdir -p "${STORAGE_DIR}"
           mkdir -p "${OUT_DIR}"
 
-          # Run inside pinned Podman 6.2.1 container with host ext4 storage for kernel overlayfs and Fedora build parity.
+          # Run inside pinned Podman 6.2.1 container with host ext4 storage so shared layers stay cached across flavors.
           docker run --rm --privileged \
             --workdir /workspace \
             -v "${GITHUB_WORKSPACE}:/workspace" \
@@ -105,7 +180,8 @@ jobs:
             -e GITHUB_ACTIONS=true \
             -e CI_CONFIGURE_STORAGE=1 \
             -e CI_OUT_DIR=/ci-out \
-            -e "PUBLISH=${PUBLISH}" \
+            -e "PUBLISH_MODE=${PUBLISH_MODE}" \
+            -e "PRERELEASE_SLUG=${PRERELEASE_SLUG}" \
             -e "IMAGE_REGISTRY=${IMAGE_REGISTRY}" \
             -e "IMAGE_NAMESPACE=${IMAGE_NAMESPACE}" \
             -e "IMAGE_REGISTRY_USER=${GITHUB_ACTOR}" \
@@ -113,58 +189,52 @@ jobs:
             -e "COMMIT_SHA=${GITHUB_SHA}" \
             -e "COMMIT_SHORT_SHA=${GITHUB_SHA:0:8}" \
             "${PODMAN_IMAGE}" \
-            ./scripts/ci-build-work.sh
+            ./scripts/ci-build-image.sh "${flavor_args[@]}"
 
-      - name: Export published image outputs
-        id: publish-env
-        run: |
-          set -euo pipefail
-          env_file="${RUNNER_TEMP}/ci-out/work-image.env"
-          if [[ ! -f "${env_file}" ]]; then
-            echo "ERROR: missing ${env_file}" >&2
-            exit 1
-          fi
-          WORK_IMAGE_REPO=""
-          WORK_IMAGE_DIGEST=""
-          WORK_IMAGE_REF=""
-          while IFS='=' read -r k v; do
-            case "${k}" in
-              WORK_IMAGE_REPO) WORK_IMAGE_REPO="${v}" ;;
-              WORK_IMAGE_DIGEST) WORK_IMAGE_DIGEST="${v}" ;;
-              WORK_IMAGE_REF) WORK_IMAGE_REF="${v}" ;;
-            esac
-          done < "${env_file}"
-          {
-            [[ -n "${WORK_IMAGE_REPO}" ]] && echo "work_image_repo=${WORK_IMAGE_REPO}" || true
-            [[ -n "${WORK_IMAGE_DIGEST}" ]] && echo "work_image_digest=${WORK_IMAGE_DIGEST}" || true
-            [[ -n "${WORK_IMAGE_REF}" ]] && echo "work_image_ref=${WORK_IMAGE_REF}" || true
-          } >> "${GITHUB_OUTPUT}"
+      - name: Upload published image metadata
+        if: needs.lint-static.outputs.publish_mode != 'none'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-envs
+          path: ${{ runner.temp }}/ci-out/*-image.env
+          if-no-files-found: error
+          retention-days: 1
 
-  sign-work:
-    name: Sign & verify work image
+  sign:
+    name: Sign & verify images
     runs-on: ubuntu-24.04
     needs:
-      - build-work
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      - lint-static
+      - build
+    if: needs.lint-static.outputs.publish_mode != 'none'
     timeout-minutes: 15
     permissions:
       contents: read
       packages: write
       id-token: write
     steps:
+      - name: Download published image metadata
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-envs
+          path: ${{ runner.temp }}/image-envs
+
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
-      - name: Keylessly sign and verify image digest
+      - name: Keylessly sign and verify published digests
         env:
           COSIGN_YES: "true"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          WORK_IMAGE_REF: ${{ needs.build-work.outputs.work_image_ref }}
+          PUBLISH_MODE: ${{ needs.lint-static.outputs.publish_mode }}
         run: |
           set -euo pipefail
-          expected_prefix="${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/work@sha256:"
-          if [[ -z "${WORK_IMAGE_REF:-}" ]] || [[ "${WORK_IMAGE_REF}" != "${expected_prefix}"* ]] || ! printf '%s' "${WORK_IMAGE_REF}" | grep -Eq '^[^@]+@sha256:[a-f0-9]{64}$'; then
-            echo "ERROR: missing or malformed WORK_IMAGE_REF='${WORK_IMAGE_REF:-}'" >&2
+          env_dir="${RUNNER_TEMP}/image-envs"
+          shopt -s nullglob
+          env_files=("${env_dir}"/*-image.env)
+          shopt -u nullglob
+          if [[ ${#env_files[@]} -eq 0 ]]; then
+            echo "ERROR: no *-image.env artifacts found in ${env_dir}" >&2
             exit 1
           fi
 
@@ -173,19 +243,54 @@ jobs:
           trap 'rm -rf "${DOCKER_CONFIG}"' EXIT
 
           printf '%s' "${GITHUB_TOKEN}" | cosign login "${IMAGE_REGISTRY}" -u "${GITHUB_ACTOR}" --password-stdin
-          cosign sign --yes "${WORK_IMAGE_REF}"
 
-          attempt=1
-          while [[ "${attempt}" -le 3 ]]; do
-            if cosign verify "${WORK_IMAGE_REF}" \
-              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-              --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/build.yml@refs/heads/main"; then
-              break
-            fi
-            if [[ "${attempt}" -eq 3 ]]; then
-              echo "ERROR: cosign verify failed after 3 attempts for ${WORK_IMAGE_REF}" >&2
+          cert_identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/build.yml@${GITHUB_REF}"
+          {
+            echo "### Published Gelatinous OS Images (\`${PUBLISH_MODE}\`)"
+            echo ""
+            echo "| Flavor | Tags | Digest | Switch / ISO |"
+            echo "|---|---|---|---|"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          for env_file in "${env_files[@]}"; do
+            IMAGE_FLAVOR=""
+            IMAGE_REPO=""
+            IMAGE_DIGEST=""
+            IMAGE_REF=""
+            IMAGE_TAGS=""
+            while IFS='=' read -r k v; do
+              case "${k}" in
+                IMAGE_FLAVOR) IMAGE_FLAVOR="${v}" ;;
+                IMAGE_REPO) IMAGE_REPO="${v}" ;;
+                IMAGE_DIGEST) IMAGE_DIGEST="${v}" ;;
+                IMAGE_REF) IMAGE_REF="${v}" ;;
+                IMAGE_TAGS) IMAGE_TAGS="${v}" ;;
+              esac
+            done < "${env_file}"
+
+            expected_prefix="${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/${IMAGE_FLAVOR}@sha256:"
+            if [[ -z "${IMAGE_FLAVOR}" ]] || [[ -z "${IMAGE_REF}" ]] || [[ "${IMAGE_REF}" != "${expected_prefix}"* ]] || ! printf '%s' "${IMAGE_REF}" | grep -Eq '^[^@]+@sha256:[a-f0-9]{64}$'; then
+              echo "ERROR: missing or malformed IMAGE_REF='${IMAGE_REF:-}' in ${env_file}" >&2
               exit 1
             fi
-            attempt=$((attempt + 1))
-            sleep 5
+
+            cosign sign --yes "${IMAGE_REF}"
+
+            attempt=1
+            while [[ "${attempt}" -le 3 ]]; do
+              if cosign verify "${IMAGE_REF}" \
+                --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+                --certificate-identity "${cert_identity}"; then
+                break
+              fi
+              if [[ "${attempt}" -eq 3 ]]; then
+                echo "ERROR: cosign verify failed after 3 attempts for ${IMAGE_REF}" >&2
+                exit 1
+              fi
+              attempt=$((attempt + 1))
+              sleep 5
+            done
+
+            primary_human_tag="${IMAGE_TAGS##*,}"
+            echo "| \`${IMAGE_FLAVOR}\` | \`${IMAGE_TAGS}\` | \`${IMAGE_DIGEST}\` | \`sudo bootc switch ${IMAGE_REPO}:${primary_human_tag}\` / \`just iso-from-registry ${IMAGE_FLAVOR} ${primary_human_tag}\` |" >> "${GITHUB_STEP_SUMMARY}"
           done

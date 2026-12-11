@@ -22,9 +22,6 @@ for script in "${scripts[@]}"; do
 done
 echo "bash -n passed for ${#scripts[@]} script(s)."
 
-./scripts/check-pins.sh
-echo "Containerfile/Containerfile.kernel pin sync passed."
-
 python3 -m py_compile iso/raw/medium.py iso/raw/test_medium.py
 python3 -m unittest discover -s iso/raw -p 'test_*.py'
 echo "iso/raw/medium.py unit tests passed."
@@ -75,27 +72,48 @@ commit_re = re.compile(r"^[0-9a-f]{40}$")
 arg_ref_re = re.compile(r"^ARG\s+(SYSTEMD_REF|GS_REF|BP_REF)=(.+)$", re.MULTILINE)
 oo7_ref_re = re.compile(r"^ARG\s+OO7_REF=(.+)$", re.MULTILINE)
 fedora_builder_re = re.compile(r"^registry\.fedoraproject\.org/fedora:([0-9]+)@sha256:[a-f0-9]{64}$")
+akmods_re = re.compile(r"^ghcr\.io/ublue-os/akmods:ogc-([0-9]+)@sha256:[a-f0-9]{64}$")
+akmods_nvidia_re = re.compile(r"^ghcr\.io/ublue-os/akmods-nvidia-open:ogc-([0-9]+)@sha256:[a-f0-9]{64}$")
+nv_ver_re = re.compile(r"^ARG\s+NVIDIA_DRIVER_VERSION=([0-9]+\.[0-9]+(?:\.[0-9]+)?)$", re.MULTILINE)
+nv_sha_re = re.compile(r"^ARG\s+NVIDIA_RUN_SHA256=([a-f0-9]{64})$", re.MULTILINE)
 fedora_repo_re = re.compile(r"packages/fedora-([0-9]+)\.repo")
 
 fedora_repo_versions: set[str] = set()
 builder_ver: str | None = None
+akmods_ver: str | None = None
+akmods_nvidia_ver: str | None = None
 
-for cfile in (root / "Containerfile", root / "Containerfile.kernel", root / "iso" / "raw" / "Containerfile"):
+for cfile in (root / "Containerfile", root / "iso" / "raw" / "Containerfile"):
     text = cfile.read_text(encoding="utf-8")
     matches = arg_img_re.findall(text)
     if not matches:
         sys.exit(f"ERROR: no ARG *_IMAGE entries found in {cfile}")
     for name, val in matches:
         val = val.strip()
-        if name in ("KERNEL_CACHE_IMAGE", "SOURCE_IMAGE") and val.startswith("invalid.invalid/"):
+        if name == "SOURCE_IMAGE" and val.startswith("invalid.invalid/"):
             continue
         if not digest_re.search(val):
             sys.exit(f"ERROR: {cfile} ARG {name}='{val}' is not pinned by @sha256:<64-hex>")
     if cfile == root / "Containerfile":
+        arg_map = {k: v.strip() for k, v in matches}
         oo7_match = oo7_ref_re.search(text)
         oo7_val = oo7_match.group(1).strip() if oo7_match else ""
         if not commit_re.fullmatch(oo7_val):
             sys.exit(f"ERROR: {cfile} ARG OO7_REF='{oo7_val}' is not pinned to a 40-hex commit SHA")
+        ak_val = arg_map.get("AKMODS_IMAGE", "")
+        am = akmods_re.fullmatch(ak_val)
+        if not am:
+            sys.exit(f"ERROR: {cfile} ARG AKMODS_IMAGE='{ak_val}' must pin ghcr.io/ublue-os/akmods:ogc-<N>@sha256:<64-hex>")
+        akmods_ver = am.group(1)
+        ak_nv_val = arg_map.get("AKMODS_NVIDIA_IMAGE", "")
+        anm = akmods_nvidia_re.fullmatch(ak_nv_val)
+        if not anm:
+            sys.exit(f"ERROR: {cfile} ARG AKMODS_NVIDIA_IMAGE='{ak_nv_val}' must pin ghcr.io/ublue-os/akmods-nvidia-open:ogc-<N>@sha256:<64-hex>")
+        akmods_nvidia_ver = anm.group(1)
+        if not nv_ver_re.search(text):
+            sys.exit(f"ERROR: {cfile} missing valid ARG NVIDIA_DRIVER_VERSION")
+        if not nv_sha_re.search(text):
+            sys.exit(f"ERROR: {cfile} missing valid 64-hex ARG NVIDIA_RUN_SHA256")
     if cfile in (root / "Containerfile", root / "iso" / "raw" / "Containerfile"):
         repo_vers = set(fedora_repo_re.findall(text))
         if not repo_vers:
@@ -118,7 +136,12 @@ if len(fedora_repo_versions) != 1 or builder_ver not in fedora_repo_versions:
         f"ERROR: iso/raw/Containerfile BUILDER_IMAGE Fedora version ({builder_ver}) "
         f"does not match mounted repo versions ({sorted(fedora_repo_versions)})"
     )
-print(f"Installer builder Fedora version check passed (fedora:{builder_ver} matches packages/fedora-{builder_ver}.repo).")
+if akmods_ver not in fedora_repo_versions or akmods_nvidia_ver not in fedora_repo_versions:
+    sys.exit(
+        f"ERROR: Containerfile AKMODS_IMAGE (ogc-{akmods_ver}) / AKMODS_NVIDIA_IMAGE (ogc-{akmods_nvidia_ver}) "
+        f"must match mounted repo versions ({sorted(fedora_repo_versions)})"
+    )
+print(f"Fedora version alignment passed (fedora:{builder_ver} and ogc-{akmods_ver} match packages/fedora-{builder_ver}.repo).")
 
 def strip_yaml_comment(line: str) -> str:
     in_single = False
@@ -174,7 +197,7 @@ if not wf_actions:
 if not wf_images:
     sys.exit(f"ERROR: no pinned workflow container images found under {workflows_dir}")
 print(
-    f"Digest pin checks passed for Containerfile, Containerfile.kernel, "
+    f"Digest pin checks passed for Containerfile, iso/raw/Containerfile, "
     f"{len(wf_actions)} workflow action(s), and {len(wf_images)} workflow image(s)."
 )
 
@@ -253,6 +276,99 @@ has_fedora_builder_guard = any(
 if not has_fedora_builder_guard:
     sys.exit("ERROR: renovate.json missing disabled major-update guard for iso/raw/Containerfile registry.fedoraproject.org/fedora")
 print("Renovate Fedora builder major-bump guard check passed.")
+
+has_akmods_group = any(
+    "dockerfile" in rule.get("matchManagers", [])
+    and "Containerfile" in rule.get("matchFileNames", [])
+    and "ghcr.io/ublue-os/akmods" in rule.get("matchPackageNames", [])
+    and "ghcr.io/ublue-os/akmods-nvidia-open" in rule.get("matchPackageNames", [])
+    and bool(rule.get("groupName"))
+    and rule.get("pinDigests") is True
+    for rule in package_rules
+)
+if not has_akmods_group:
+    sys.exit("ERROR: renovate.json missing grouped rule for ghcr.io/ublue-os/akmods and ghcr.io/ublue-os/akmods-nvidia-open")
+print("Renovate OGC akmods group rule check passed.")
+PY
+
+python3 - "${REPO_ROOT}/iso/raw/src/usr/libexec/gelatinous-live-iso" <<'PY'
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+script = sys.argv[1]
+tmp = Path(tempfile.mkdtemp(prefix="gelatinous-backing-test-")).resolve()
+try:
+    dev = tmp / "dev"
+    devices = tmp / "devices"
+    blk = tmp / "sys_class_block"
+    dev_blk = tmp / "sys_dev_block"
+    for p in (dev / "mapper", dev / "disk" / "by-label", blk, dev_blk):
+        p.mkdir(parents=True)
+
+    for node in ("sda", "sda1", "nvme0n1", "nvme0n1p1", "sr0", "dm-0"):
+        (dev / node).touch()
+
+    (devices / "sda" / "sda1").mkdir(parents=True)
+    (devices / "sda" / "sda1" / "partition").write_text("1\n", encoding="utf-8")
+    (devices / "nvme0n1" / "nvme0n1p1").mkdir(parents=True)
+    (devices / "nvme0n1" / "nvme0n1p1" / "partition").write_text("1\n", encoding="utf-8")
+    (devices / "sr0").mkdir(parents=True)
+    (devices / "dm-0" / "slaves").mkdir(parents=True)
+
+    (blk / "sda").symlink_to(devices / "sda")
+    (blk / "sda1").symlink_to(devices / "sda" / "sda1")
+    (blk / "nvme0n1").symlink_to(devices / "nvme0n1")
+    (blk / "nvme0n1p1").symlink_to(devices / "nvme0n1" / "nvme0n1p1")
+    (blk / "sr0").symlink_to(devices / "sr0")
+    (blk / "dm-0").symlink_to(devices / "dm-0")
+
+    (dev / "mapper" / "ventoy").symlink_to(dev / "dm-0")
+    label_link = dev / "disk" / "by-label" / "GLOS"
+
+    env = os.environ.copy()
+    env["SYSFS_BLOCK_ROOT"] = str(blk)
+    env["SYSFS_DEV_BLOCK_ROOT"] = str(dev_blk)
+    env["DEV_ROOT"] = str(dev)
+
+    def set_slaves(*names):
+        slaves_dir = devices / "dm-0" / "slaves"
+        for child in slaves_dir.iterdir():
+            child.unlink()
+        for name in names:
+            (slaves_dir / name).symlink_to(blk / name)
+
+    def resolve(arg):
+        out = subprocess.check_output(
+            [script, "--resolve-backing-disks", str(arg)],
+            env=env,
+            text=True,
+        )
+        return [line.strip() for line in out.splitlines() if line.strip()]
+
+    set_slaves("sda1")
+    assert resolve(dev / "mapper" / "ventoy") == [str(dev / "sda")], "Ventoy dm-0 -> sda1 failed"
+
+    set_slaves("sda")
+    assert resolve(dev / "mapper" / "ventoy") == [str(dev / "sda")], "Ventoy dm-0 -> sda failed"
+
+    set_slaves("nvme0n1p1")
+    assert resolve(dev / "mapper" / "ventoy") == [str(dev / "nvme0n1")], "Ventoy dm-0 -> nvme0n1p1 failed"
+
+    label_link.symlink_to(dev / "sda")
+    assert resolve(label_link) == [str(dev / "sda")], "Direct dd whole-disk USB failed"
+
+    label_link.unlink()
+    label_link.symlink_to(dev / "sda1")
+    assert resolve(label_link) == [str(dev / "sda")], "Direct dd partition USB failed"
+
+    assert resolve(dev / "sr0") == [str(dev / "sr0")], "CD-ROM sr0 failed"
+    print("gelatinous-live-iso backing-disk resolution tests passed (6 topologies).")
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
 PY
 
 echo "All static checks passed."
