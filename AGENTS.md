@@ -3,8 +3,8 @@
 - This repo builds custom **COSMIC** `bootc` OS images on top of **Fedora Hummingbird** (`quay.io/hummingbird-community/os-minimal`), modeled on Project Bluefin's Utahraptor (`projectbluefin/utah`).
 - Read `docs/design.md` before making architectural decisions.
 - **No BlueBuild, no BuildStream, no GNOME Shell.** Images are built with plain `Containerfile`s, RPMs, and `bootc`.
-- **GitHub-native:** Use `.github/workflows/`, GitHub Container Registry (`ghcr.io/kll/glos/...`), and GitHub Actions OIDC/Cosign — not GitLab CI or `registry.gitlab.com`. Pin GitHub Actions by full 40-hex commit SHA and container images by `@sha256:` digest.
-- Keep `main` scoped to the current milestone in `docs/design.md`; do not split out a separate package-factory repo or kernel cache until the base COSMIC image builds and boots cleanly.
+- **GitHub-native:** Use `.github/workflows/`, GitHub Container Registry (`ghcr.io/kll/glos/...`), and GitHub Actions OIDC/Cosign. Pin GitHub Actions by full 40-hex commit SHA and container images by `@sha256:` digest.
+- Keep `main` aligned with `docs/design.md`; keep build-only bind-mounted Fedora 44 repos rather than splitting out a separate OCI package-factory repo unless one of the explicit triggers in `docs/design.md` fires.
 
 # Build & Layer Discipline
 

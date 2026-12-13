@@ -180,7 +180,9 @@ test -f /etc/flatpak/remotes.d/flathub.flatpakrepo
 grep -qx 'DeployCollectionID=org.flathub.Stable' /etc/flatpak/remotes.d/flathub.flatpakrepo
 uupd --version >/dev/null
 uupd config-dump >/dev/null
-ujust --list >/dev/null
+command -v mokutil >/dev/null
+test -s /usr/share/ublue-os/etc/pki/akmods/certs/akmods-ublue.der
+ujust --list | grep -qE '(^|[[:space:]])enroll-secure-boot-key([[:space:]]|$)'
 ujust toggle-updates cancel
 
 verify_brew_uid_guards() {

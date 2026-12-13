@@ -139,9 +139,18 @@ for req_file in "${vmlinuz}" "${kconfig}"; do
     fi
 done
 
-python3 - "${vmlinuz}" <<'PY'
+mok_cert="/usr/share/ublue-os/etc/pki/akmods/certs/akmods-ublue.der"
+if [[ ! -s "${mok_cert}" ]]; then
+    echo "ERROR: expected Universal Blue MOK certificate missing: ${mok_cert}" >&2
+    exit 1
+fi
+
+python3 - "${vmlinuz}" "${mok_cert}" <<'PY'
 import struct, sys
 data = open(sys.argv[1], "rb").read()
+cert_der = open(sys.argv[2], "rb").read()
+if cert_der[:2] != b"\x30\x82":
+    sys.exit(f"ERROR: {sys.argv[2]} is not a valid DER X.509 certificate")
 if data[:2] != b"MZ":
     sys.exit("ERROR: OGC vmlinuz missing MZ header")
 pe_off = struct.unpack_from("<I", data, 0x3C)[0]
@@ -154,6 +163,11 @@ if magic != 0x20B:
 sec_off, sec_size = struct.unpack_from("<II", data, opt_off + 112 + 4 * 8)
 if sec_off == 0 or sec_size == 0:
     sys.exit("ERROR: OGC vmlinuz PE security directory is empty (unsigned kernel)")
+if sec_size <= 8 or cert_der not in data[sec_off + 8:sec_off + sec_size]:
+    sys.exit(
+        f"ERROR: OGC vmlinuz PE signature does not match {sys.argv[2]}; "
+        "refresh system_files/common/usr/share/ublue-os/etc/pki/akmods/certs/akmods-ublue.der from AKMODS_IMAGE"
+    )
 PY
 
 install -d /usr/lib/gelatinous

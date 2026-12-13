@@ -18,9 +18,10 @@ stale quickly — verify against current upstream before relying on specifics.
   - **gaming**: base + Dakota-style isolated native Steam (private 32-bit
     runtime outside the host rpmdb), `x86_64` `gamescope`/`gamemode`/`mangohud`,
     controller rules, and the OGC kernel.
-  - **gaming-nvidia**: gaming + NVIDIA open kernel modules and userspace built
-    from NVIDIA's pinned `.run` installer against the OGC kernel, plus
-    `nvidia-container-toolkit` and `libva-nvidia-driver`.
+  - **gaming-nvidia**: gaming + prebuilt NVIDIA open kernel modules
+    (`ghcr.io/ublue-os/akmods-nvidia-open:ogc-44`) and userspace from NVIDIA's
+    pinned `.run` installer, plus `nvidia-container-toolkit` and
+    `libva-nvidia-driver`.
 - No hardware-specific handheld or laptop vendor extras unless they come for
   free.
 
@@ -53,8 +54,8 @@ Utahraptor is hosted on GitHub (`ghcr.io` + GitHub Actions), and this project is
 likewise hosted on **GitHub** (`github.com/kll/glos`):
 
 - **Container Registry:** `ghcr.io/kll/glos/<flavor>` using nested package paths
-  under the `kll` namespace (e.g., `/work`, `/gaming`, `/gaming-nvidia`,
-  `/kernel-cache`, `/packages`) so they do not collide with any flat
+  under the `kll` namespace (e.g., `/work`, `/gaming`, `/gaming-nvidia`, and
+  optionally `/packages`) so they do not collide with any flat
   `ghcr.io/kll/glos*` legacy packages.
 - **CI/CD:** `.github/workflows/build.yml` + GitHub Actions `ubuntu-24.04` runners.
   - Note: Public GitHub-hosted `ubuntu-24.04` runners provide 4 vCPU and 16 GB RAM
@@ -101,7 +102,7 @@ likewise hosted on **GitHub** (`github.com/kll/glos`):
    an in-repo `RENOVATE_TOKEN` or runner job.
 4. **Branch ruleset, auto-merge, & secret scanning:** Under *Settings → General*,
    enable **Allow auto-merge**; under *Settings → Rules → Rulesets*, require
-   `Static checks` and `Build & test work image` before merging into `main` so
+   `Static checks` and `Build & test images` before merging into `main` so
    Renovate's `platformAutomerge` only lands green PRs; under *Settings → Code
    security*, enable **Secret scanning** and **Push protection**.
 
@@ -185,25 +186,34 @@ OCI image:
   RPM repo, updated via daily scheduled GitHub Actions image rebuilds and applied on
   installed hosts by `uupd`) is installed natively on the host as an explicit
   exception so both live boot and the installed desktop have a working browser on
-  the dock with direct `.local` mDNS resolution (Flatpak browser sandboxes block
-  sandboxes block direct NSS/mDNS `.local` access unless exposed via an extra
+  the dock with direct `.local` mDNS resolution (Flatpak browser sandboxes
+  block direct NSS/mDNS `.local` access unless exposed via an extra
   host socket/resolver). Its payload is relocated from `/var/opt/google` to
   `/usr/lib/opt/google` during image build and exposed at `/opt/google` via
   `/usr/lib/tmpfiles.d/gelatinous-google-chrome.conf`
   (`L+ /var/opt/google - - - - /usr/lib/opt/google` — targeting `/var/opt`
   directly so `systemd-tmpfiles` orders it after `/var/opt` creation),
   `/usr/share/cosmic/com.system76.CosmicAppList/v1/favorites` pins
-  `"google-chrome"` in place of the unshipped `"org.mozilla.firefox"` slot, and
-  `/usr/lib/systemd/resolved.conf.d/10-gelatinous-mdns.conf` (`MulticastDNS=yes`)
-  plus `/usr/lib/NetworkManager/conf.d/10-gelatinous-mdns.conf`
-  (`connection.mdns=2`) enable host `.local` resolution alongside
-  `firewalld`'s default `mdns` rule.
+  `"google-chrome"` in place of the unshipped `"org.mozilla.firefox"` slot,
+  `/etc/xdg/{cosmic-,}mimeapps.list` set `google-chrome.desktop` as the default
+  browser, and `avahi-daemon` owns mDNS responder / DNS-SD advertisement while
+  `/usr/lib/systemd/resolved.conf.d/10-gelatinous-mdns.conf` (`MulticastDNS=resolve`)
+  and `/usr/lib/NetworkManager/conf.d/10-gelatinous-mdns.conf`
+  (`connection.mdns=1`) handle resolve-only `.local` lookups alongside
+  `10-gelatinous-hostname.conf` (`hostname-mode=none`), `DEFAULT_HOSTNAME="gelatinous"`,
+  and `firewalld`'s default `mdns` rule.
 - **Common plumbing:** `glibc-all-langpacks`, explicit hardware firmware
   (`linux-firmware` plus its 13 split Recommends, Intel Wi-Fi/SOF/VSC/ALSA,
   libertas, and `microcode_ctl` since `install_weak_deps=False` omits weak
   deps), `btrfs-progs`, PipeWire + WirePlumber, NetworkManager, BlueZ, UPower,
-  `power-profiles-daemon`, GVFS (MTP/AFC/gphoto2/SMB/NFS), UDisks +
-  `libblockdev-btrfs`, Podman + Distrobox, Homebrew, `ujust`, `uupd`.
+  `power-profiles-daemon`, the `oo7` Secret Service stack (`oo7-daemon`,
+  `oo7-portal`, `pam_oo7.so` in `/etc/pam.d/greetd`, `oo7-cli`,
+  `git-credential-oo7`; `gnome-keyring` forbidden), `avahi`, CUPS/SANE printing
+  and scanning, `zram-generator` + `systemd-oomd`, hardware daemons (`fwupd`,
+  `bolt`, `switcheroo-control`, `thermald`, `iio-sensor-proxy`, `colord`),
+  GTK4/libadwaita, Qt5/Qt6 Wayland, GStreamer codecs, core/emoji/CJK fonts,
+  GVFS (MTP/AFC/gphoto2/SMB/NFS), UDisks + `libblockdev-btrfs`, Podman +
+  Distrobox, Homebrew, `ujust`, `uupd`.
 
 ### Image hierarchy
 
@@ -234,21 +244,33 @@ flowchart LR
     → Fedora-signed kernel) with `btrfs` + composefs and upstream-signed Secure
     Boot — no custom kernel rebuild and no custom MOK (avoiding unsigned
     out-of-tree kmods like `v4l2loopback` on `work`).
-  - For **`gaming` / `gaming-nvidia`**: OGC kernel + out-of-tree NVIDIA modules
-    remain unsigned (`projectbluefin/utah#1381`) and require Secure Boot off or
-    a custom MOK until upstream signing is available. Because
-    `CONFIG_SECURITY_LOCKDOWN_LSM=y` selects `CONFIG_MODULE_SIG=y` while
-    `CONFIG_MODULE_SIG_ALL` is disabled in the OGC/NVIDIA build, unsigned OGC
-    and NVIDIA `.ko.zst` modules log a `"module verification failed ... tainting
-    kernel"` (taint `E`) notice on first load until upstream signing is added.
+  - For **`gaming` / `gaming-nvidia`**: both flavors consume prebuilt
+    `ghcr.io/ublue-os/akmods:ogc-44` (`7.3.8-ogc1.1.fc44+`) and
+    `ghcr.io/ublue-os/akmods-nvidia-open:ogc-44`. Both the OGC `vmlinuz` PE
+    Authenticode signature and the out-of-tree NVIDIA `.ko.xz` modules are
+    signed with Universal Blue's `ublue kernel` MOK (`O=Universal Blue,
+    OU=kernel signing, CN=ublue kernel`), while in-tree OGC modules are signed
+    with the kernel's build-time autogenerated key (`CONFIG_MODULE_SIG_ALL=y`,
+    ML-DSA-87 / SHA-512) and load cleanly with zero taint. Consequently, **UEFI
+    Secure Boot works on `gaming` and `gaming-nvidia` whenever the
+    `ublue kernel` MOK is enrolled in UEFI NVRAM** (machines that previously ran
+    Bazzite, Bluefin, Aurora, or another Universal Blue image already have it
+    enrolled in NVRAM and continue booting with Secure Boot enabled after
+    `bootc switch`). Fresh machines without the `ublue kernel` MOK enrolled
+    can run `ujust enroll-secure-boot-key` (which queues the vendored
+    `/usr/share/ublue-os/etc/pki/akmods/certs/akmods-ublue.der`—available on
+    all flavors so `work` users can enroll before switching, and verified at
+    build time against OGC `vmlinuz`) or disable Secure Boot.
 - **Other hardening:** Read-only composefs `/usr` via `bootc` on `btrfs`, kernel
   `lockdown=integrity` (note: this disables hibernation on `work`), loose
   reverse-path filtering (`rp_filter=2`) + kernel/network sysctl hardening,
   modprobe blacklisting of unused legacy protocols/filesystems (including `hfs` /
   `hfsplus`, which disables mounting legacy Mac media on `work`),
   `bootc container lint --fatal-warnings`, rootless Podman, and Flatpak
-  sandboxing. (TPM2-bound LUKS2 encryption is a Milestone 3 install-media
-  target, not yet wired in the base OS images.)
+  sandboxing. TPM2-bound LUKS2 encryption (`cryptsetup`, `tpm2-tools`,
+  `tpm2-tss` dracut support, `gelatinous-luks-guard.service`, and
+  `gelatinous-tpm2-reenroll.service`) is wired into both the base OS images and
+  ADR-0001 install media.
 
 ## Phased rollout
 
@@ -285,14 +307,15 @@ flowchart LR
      ABI drift.
 4. **Milestone 3A — `work`-only CI, contract tests, Cosign OIDC, and Renovate [Complete, migrated to GitHub Actions]:**
    - `.github/workflows/build.yml` runs `scripts/check-static.sh`
-     (`bash -n`, `check-pins.sh`, JSON/TOML/INI/digest & action SHA validation,
-     Renovate regex smoke tests), builds `work` via `podman`
-     (`scripts/ci-build-work.sh` + `bootc container lint --fatal-warnings`),
-     executes pre-push container contract tests
-     (`scripts/test-image-contract.sh`), publishes `ghcr.io/kll/glos/work`
-     (`sha-*`, `YYYYMMDD`, `latest`) on `main`/scheduled runs (PR runs validate
-     without pushing), and signs + verifies pushed digests keylessly with
-     Cosign OIDC (`id-token: write`, `sigstore/cosign-installer`).
+     (`bash -n`, JSON/TOML/INI/digest & action SHA validation,
+     Renovate regex smoke tests, and backing-disk resolution tests), builds
+     images via `podman` (`scripts/ci-build-image.sh` +
+     `bootc container lint --fatal-warnings`), executes pre-push container
+     contract tests (`scripts/test-image-contract.sh`), publishes to
+     `ghcr.io/kll/glos/<flavor>` (`sha-*`, `YYYYMMDD`, `latest`; initially
+     `work`-only, with PR runs validating without pushing), and signs + verifies
+     pushed digests keylessly with Cosign OIDC (`id-token: write`,
+     `sigstore/cosign-installer`).
    - **`gaming` / `gaming-nvidia` CI update (2026-12-10):** `OpenGamingCollective/linux`
      `v7.3.8-ogc1` (`7.3.8-ogc1.1.fc44`) landed the `btrfs` `fs-verity` partial-folio
      fix (`fsverity_verify_blocks()`), so `Containerfile.kernel` and source kernel
@@ -306,7 +329,7 @@ flowchart LR
      group `AKMODS_IMAGE` and `AKMODS_NVIDIA_IMAGE` weekly for manual review
      alongside `NVIDIA_DRIVER_VERSION`/`NVIDIA_RUN_SHA256`, and track
      `UUPD_VERSION`/`UUPD_SHA256` via `github-release-attachments`.
-5. **Milestone 3B — ADR-0001 install media, Ventoy UEFI hybrid ISO, TPM2 LUKS2, OEM `cosmic-initial-setup`, branding, & hardware validation [In Progress]:**
+5. **Milestone 3B — ADR-0001 install media, Ventoy UEFI hybrid ISO, TPM2 LUKS2, OEM `cosmic-initial-setup`, branding, & hardware validation [Complete]:**
    - Base OS adds `cryptsetup`, `tpm2-tools`, `plymouth` (+ `plymouth-system-theme`,
      `plymouth-theme-spinner`), `tpm2-tss` dracut support, `fastfetch` + imported
      `kll/glos` branding (`etc/fastfetch/config.jsonc`,
@@ -346,14 +369,13 @@ flowchart LR
      enrollment is gated on active UEFI Secure Boot (systems with Secure Boot
      disabled prompt for a disk passphrase + recovery key), and freshly
      installed systems carry the installer layer until their first `bootc upgrade`
-     / `uupd` switches to `TARGET_IMGREF` (`work:latest` by default; unpublished
-     `gaming` / `gaming-nvidia` builds require `TARGET_IMGREF=...` or
-     `ALLOW_UNPUBLISHED_TARGET=1`). Installed disks land in pristine 0-user OEM state so first boot runs COSMIC's full OEM experience
+     / `uupd` switches to `TARGET_IMGREF` (`ghcr.io/kll/glos/<flavor>:latest` by
+     default for `work`, `gaming`, and `gaming-nvidia`). Installed disks land in pristine 0-user OEM state so first boot runs COSMIC's full OEM experience
      (account creation, timezone, appearance, panel/dock layout, workflow,
      shortcuts, launcher) before `greetd` transitions automatically to
      `cosmic-greeter`.
-   - Bare-metal checklist documented in `docs/hardware-validation.md`. Physical
-     AMD/Intel/NVIDIA Turing+ hardware testing remains ongoing on bare metal.
+   - Bare-metal checklist documented in `docs/hardware-validation.md`; physical
+     bare-metal hardware validation is complete.
 
 ## Milestone 1 findings & remaining open questions
 
@@ -609,12 +631,14 @@ Explicit triggers to introduce a nested OCI package factory
 
 ### Milestone 3B upstream checks, architecture decisions, & verification (2026-12-04)
 
-- **OGC prebuilt RPMs & gaming CI re-check:** Verified `OpenGamingCollective/linux`
-  tag `v7.3.6-ogc4` (`619793996114`, `fs/btrfs/extent_io.c:507`) still calls
-  `fsverity_verify_folio()` without the partial-folio fix (`dcf8811f63af`), and
-  `OpenGamingCollective/kernel-packages`'s `fedora/kernel.spec` applies no btrfs
-  fs-verity patch. Therefore `gaming` and `gaming-nvidia` remain local-only in
-  `.github/workflows/build.yml`.
+- **OGC prebuilt RPMs & gaming CI re-check (2026-12-04):** Verified
+  `OpenGamingCollective/linux` tag `v7.3.6-ogc4` (`619793996114`,
+  `fs/btrfs/extent_io.c:507`) still called `fsverity_verify_folio()` without
+  the partial-folio fix (`dcf8811f63af`), and `OpenGamingCollective/kernel-packages`'s
+  `fedora/kernel.spec` applied no btrfs fs-verity patch. Therefore `gaming` and
+  `gaming-nvidia` remained local-only at that point (superseded on 2026-12-10
+  when `v7.3.8-ogc1` / `ublue-os/akmods:ogc-44` landed the fix and enabled both
+  flavors in `.github/workflows/build.yml`).
 - **OCI `packages` factory evaluation:** None of the three triggers above have
   fired (Hummingbird `.hum*` base packages remain intact across all installs,
   zero custom COSMIC RPM patches are required, and Fedora 44 SONAMEs align cleanly),
@@ -725,10 +749,10 @@ Explicit triggers to introduce a nested OCI package factory
     LUKS2 TPM2 token from `[[0]]` back to `[[7]]` (wiping slot `3`), removed
     the marker, and left `0` AVCs.
 
-Still pending after Milestone 3B implementation:
-
-- Bare-metal hardware validation on physical NVIDIA Turing+ / AMD / Intel hardware
-  following [docs/hardware-validation.md](hardware-validation.md).
+Milestones 1–3B (including unified GHCR CI for `work`, `gaming`, and
+`gaming-nvidia`, plus physical bare-metal hardware validation) are complete. Only
+the optional OCI RPM package factory (`ghcr.io/kll/glos/packages`) remains
+intentionally deferred unless one of the Milestone 2B triggers fires.
 
 ## Upstream references
 

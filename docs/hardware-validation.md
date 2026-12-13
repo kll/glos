@@ -44,11 +44,11 @@ sync
 
 1. **Firmware settings:**
    - **`work`:** Enable **UEFI Secure Boot** (standard Microsoft/Fedora third-party UEFI CA keys; no custom MOK required outside Ventoy's own Ventoy MOK) and **TPM 2.0**.
-   - **`gaming` / `gaming-nvidia`:** Disable Secure Boot (or enroll the `ublue kernel` MOK used by prebuilt `akmods*` kernels and NVIDIA open modules).
+   - **`gaming` / `gaming-nvidia`:** Supports **UEFI Secure Boot** whenever Universal Blue's `ublue kernel` MOK is enrolled in UEFI NVRAM (machines that previously ran Bazzite, Bluefin, Aurora, or another Universal Blue image already have it enrolled). On fresh machines without that MOK enrolled, either run `ujust enroll-secure-boot-key` (from `work` before switching, or after booting with Secure Boot temporarily disabled) or disable Secure Boot.
 2. **Live boot & installation (`gnome-setup`):** Boot the `.iso` (via Ventoy or UEFI USB). Select `Gelatinous OS Live (try or install)`, confirm it boots into COSMIC Wayland (`liveuser`) with Google Chrome on the dock, working Wi-Fi, `.local` mDNS, and autostarts **gnome-setup**:
    - Step through **Welcome** (Language), **Keyboard Layout**, **Prerelease Warning / EULA**, and click **Install Now** on **Welcome Gelatinous OS** (`glos-logo` slime mascot). *(You can click **Try Gelatinous OS** or launch **Google Chrome** from the dock in live mode to test Wi-Fi, browsing, and `.local` mDNS first.)*
 3. **Install modes:**
-   - **Encrypted + TPM 2.0 (default when UEFI Secure Boot is enabled):** Leave *Encrypt Disk* enabled, select the target NVMe/SATA disk (`gelatinous-sysinstall-post` persists `/etc/localtime`, locale, keymap, unique filesystem UUIDs, and `/EFI/BOOT/fbx64.efi`), and record/save the recovery key & QR code on **Back Up Recovery Key**, then click **Reboot**. *(Note: Automatic PCR 7 TPM2 unlock is only enabled when UEFI Secure Boot is active; with Secure Boot disabled—such as `gaming` / `gaming-nvidia`—the installer prompts for a user disk passphrase plus recovery key instead. On first boot, `gelatinous-luks-guard.service` verifies no empty-passphrase keyslot was left behind by an interrupted setup.)*
+   - **Encrypted + TPM 2.0 (default when UEFI Secure Boot is enabled):** Leave *Encrypt Disk* enabled, select the target NVMe/SATA disk (`gelatinous-sysinstall-post` persists `/etc/localtime`, locale, keymap, unique filesystem UUIDs, and `/EFI/BOOT/fbx64.efi`), and record/save the recovery key & QR code on **Back Up Recovery Key**, then click **Reboot**. *(Note: Automatic PCR 7 TPM2 unlock is only enabled when UEFI Secure Boot is active; with Secure Boot disabled, the installer prompts for a user disk passphrase plus recovery key instead. On first boot, `gelatinous-luks-guard.service` verifies no empty-passphrase keyslot was left behind by an interrupted setup.)*
    - **Unencrypted (optional pass):** Toggle *Encrypt Disk* off and confirm the target boots without `/etc/crypttab` or `rd.luks.uuid`.
 
 ## 3. First Boot (`cosmic-initial-setup` OEM), TPM2 Unlock, & Login
@@ -63,7 +63,7 @@ sync
 
 ### Common (All Flavors & Vendors)
 
-- **Wi-Fi, Bluetooth, Chrome, mDNS, & Audio:** Associate to WPA2/WPA3 Wi-Fi, launch Google Chrome from the dock, verify `.local` mDNS resolution (`resolvectl mdns` shows `Global: yes` and `Link ... yes`, `resolvectl status` shows `+mDNS`, and Chrome reaches a local `<host>.local` service), pair a Bluetooth device, play audio over speakers/headset/HDMI, and verify `pipewire` / `wireplumber` sinks.
+- **Wi-Fi, Bluetooth, Chrome, mDNS, & Audio:** Associate to WPA2/WPA3 Wi-Fi, launch Google Chrome from the dock, verify `.local` mDNS resolution (`resolvectl mdns` shows `Global: resolve` and `Link ... resolve`, `resolvectl status` shows `mDNS=resolve`, `avahi-daemon.service` is active, and Chrome reaches a local `<host>.local` service), pair a Bluetooth device, play audio over speakers/headset/HDMI, and verify `pipewire` / `wireplumber` sinks.
 - **Suspend / Resume:** Suspend via COSMIC power menu (`systemctl suspend`), wake after 30s, verify display, Wi-Fi, and USB/Bluetooth recover cleanly without kernel oopses or GPU hangs.
 - **Security & Bootc:** Confirm SELinux `Enforcing`, zero unexpected AVC denials, Secure Boot (`work`), TPM2 PCR 7 slot (`cryptsetup luksDump`), `bootc status`, and `ujust --list`.
 
