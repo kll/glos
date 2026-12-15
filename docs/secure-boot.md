@@ -1,10 +1,10 @@
 # Milestone 3C — Gelatinous Secure Boot signing
 
-The laptop's gaming boot extended PCR 7 with the Universal Blue kernel
-certificate after the Fedora authority. Work stopped at Fedora. The two
-measurements produced different TPM policies even though both kernels booted.
-Use a single signing certificate for both kernels so that shim sees the same
-authority. Firmware, revocation lists, shim or boot policy changes can still
+Work and Gaming previously used different kernel signing authorities. Both
+kernels could pass Secure Boot while producing different PCR 7 measurements,
+so a TPM policy enrolled on one flavor could require recovery on the other.
+Production builds sign both kernels with the same Gelatinous Machine Owner
+Key (MOK). Firmware, revocation lists, shim or boot policy changes can still
 require recovery. Keep an offline recovery key.
 
 ## Test on a branch
@@ -88,11 +88,33 @@ local builds keep upstream signatures.
    the booted digest, lockdown and PCR 7. If the original TPM enrollment
    no longer unlocks, after verifying the new boot state add a PCR 7
    enrollment using the recovery key and the actual LUKS device shown by
-   `lsblk -f`. For example, `sudo systemd-cryptenroll --tpm2-device=auto
-   --tpm2-pcrs=7 /dev/nvme0n1p3`. Preserve the recovery and old rollback
-   slots. Test unattended reboot, switch and rollback before retiring old
-   trust. On NVIDIA hardware also check `modinfo -F signer nvidia`,
+   `lsblk -f`. For example, set `LUKS_DEVICE` to the encrypted root partition
+   and run `sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7:sha256 "$LUKS_DEVICE"`.
+   Preserve the recovery and old rollback slots. Test unattended reboot,
+   switch and rollback before retiring old trust. On NVIDIA hardware also check `modinfo -F signer nvidia`,
    `nvidia-smi` and the kernel journal for rejection of module signatures.
+
+## Switching between signed flavors
+
+Start with `sudo bootc status`. Compare the desired release with the booted,
+staged and rollback deployments. Keep the recovery key available for each
+reboot, especially when first moving to the Gelatinous signing authority.
+
+- **Deploy a different image.** For example, run
+  `sudo bootc switch ghcr.io/kll/glos/gaming:latest` from Work. Check
+  `sudo bootc status` for the intended staged image before rebooting.
+- **Return to the existing rollback image.** Composefs can reject a switch
+  with `same fs-verity digest as the existing Some(Rollback) deployment`.
+  Confirm the rollback image is the exact release you want. A matching
+  flavor name alone is insufficient because `latest` can move.
+  [`sudo bootc rollback`](https://bootc.dev/bootc/man/bootc-rollback.8.html)
+  selects that deployment for the next boot, discards any staged update
+  and restores the previous deployment's view of `/etc`. Save any needed
+  configuration changes before proceeding.
+
+After the selected command succeeds, run `sudo systemctl reboot`. Follow
+the [encrypted switching checks](hardware-validation.md#encrypted-flavor-switching)
+to verify the booted release and compare PCR 7 across boots.
 
 ## Signing boundary
 
