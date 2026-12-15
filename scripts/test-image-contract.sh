@@ -467,7 +467,8 @@ check_ctx dir /var/home/someone user_home_dir_t
 check_ctx dir /var/home/linuxbrew user_home_dir_t
 check_ctx any /usr/bin/greetd xdm_exec_t
 check_ctx any /var/lib/cosmic-greeter xdm_var_lib_t
-semodule -lfull | grep -qE '^300[[:space:]]+gelatinous-hummingbird-fixes[[:space:]]+cil([[:space:]]|$)'
+# Drain the full list. With pipefail, grep -q can give semodule SIGPIPE (141).
+semodule -lfull | grep -E '^300[[:space:]]+gelatinous-hummingbird-fixes[[:space:]]+cil([[:space:]]|$)' >/dev/null
 
 for sysdir in /usr/bin /usr/lib /usr/lib64; do
     mode="$(stat -c '%a' "${sysdir}")"
