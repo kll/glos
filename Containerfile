@@ -1,4 +1,4 @@
-ARG BASE_IMAGE=quay.io/hummingbird-community/os-minimal:latest@sha256:a5636478c543d300fb760120751502fcb8cb57dcb29f03f8f810ea5e23daf57d
+ARG BASE_IMAGE=quay.io/hummingbird-community/os-minimal:latest@sha256:016430abc5a2e788047255472a5507f467693289047a79a3cd415c63c663ebd8
 ARG BREW_IMAGE=ghcr.io/ublue-os/brew:latest@sha256:76e03a8e391b7a333fa9a857ba930e9b8d95c674418db3d09888ce972382db88
 ARG COMMON_IMAGE=ghcr.io/projectbluefin/common:latest@sha256:5fd065af26b34667ceec1853533d5d34bfb64931c6060c9fb48be9b64a69e9bd
 ARG AKMODS_IMAGE=ghcr.io/ublue-os/akmods:ogc-44@sha256:38b9fd01c7ab4951ea8226687afe597986c94835b1f7a85f7a688dd084ddb31f
