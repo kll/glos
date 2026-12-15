@@ -12,7 +12,7 @@ stale quickly — verify against current upstream before relying on specifics.
 - One common COSMIC base, built once, with Homebrew, `ujust`, `uupd`, and
   Flatpak/Flathub everywhere.
 - Three published images:
-  - **work**: base + Hummingbird's Fedora-signed kernel (`7.3.6-200.fc44+`),
+  - **work**: base + Hummingbird's Fedora kernel (`7.3.6-200.fc44+`),
     security-hardened (`btrfs` + composefs, SELinux Enforcing, Gelatinous MOK
     for Secure Boot releases).
   - **gaming**: base + Dakota-style isolated native Steam (private 32-bit
@@ -140,8 +140,8 @@ OCI image:
      no desktop (note: ships only `glibc-minimal-langpack` and minimal firmware,
      so `glibc-all-langpacks`, hardware firmware, `btrfs-progs`, and desktop
      daemons must be explicitly installed). Because `kernel-ark!4899` landed in
-     Fedora `7.3.6-200.fc44`, `work` keeps Hummingbird's Fedora-signed kernel
-     without a custom kernel rebuild.
+     Fedora `7.3.6-200.fc44`, `work` can use the upstream Fedora kernel. CI
+     replaces its PE signature without a kernel rebuild.
    - **Prebuilt OGC kernel & NVIDIA modules (gaming flavors):** In Milestone 2B,
      `Containerfile.kernel` compiled OGC and NVIDIA modules from source while
      waiting for the upstream btrfs `fs-verity` fix (`dcf8811f63af`). Once
@@ -219,16 +219,16 @@ OCI image:
 
 | Image | Base | Extra layer | Kernel |
 |---|---|---|---|
-| `work` | common COSMIC base | hardening config (kargs, sysctl, modprobe) | Hummingbird / Fedora signed kernel (`7.3.6+`, Secure Boot ready) |
-| `gaming` | common COSMIC base | Dakota-style isolated native Steam (`steam-launcher` + private 32-bit runtime outside host rpmdb via `ld.so.conf.d`), `x86_64` `gamescope`/`gamemode`/`mangohud` + `mangohud.i686`, controller rules | Prebuilt OGC kernel (`ublue-os/akmods:ogc-44`, `7.3.8-ogc1.1.fc44`) |
+| `work` | common COSMIC base | hardening config (kargs, sysctl, modprobe) | Fedora kernel signed with the Gelatinous MOK in CI |
+| `gaming` | common COSMIC base | Dakota-style isolated native Steam (`steam-launcher` + private 32-bit runtime outside host rpmdb via `ld.so.conf.d`), `x86_64` `gamescope`/`gamemode`/`mangohud` + `mangohud.i686`, controller rules | Prebuilt OGC kernel (`ublue-os/akmods:ogc-44`) |
 | `gaming-nvidia` | `gaming-base` | NVIDIA userspace (`--no-kernel-module --no-install-libglvnd --no-libglx-indirect --no-systemd --compat32-libdir=lib/i386-linux-gnu`), `nvidia-device-nodes.service`, `nvidia-container-toolkit`, `libva-nvidia-driver` | Prebuilt OGC kernel + NVIDIA open modules (`ublue-os/akmods-nvidia-open:ogc-44`) |
 
 ```mermaid
 flowchart LR
   hum[Fedora Hummingbird<br/>os-minimal 7.3.6+] --> base[common COSMIC base<br/>COSMIC + firmware + btrfs + brew + ujust + uupd]
   pkgs[Fedora 44 / packages OCI<br/>COSMIC RPMs bind-mounted] --> base
-  base --> work[work<br/>signed Fedora kernel + SELinux + Secure Boot]
-  akmods[ublue-os/akmods:ogc-44<br/>7.3.8-ogc1.1.fc44] --> gbase
+  base --> work[work<br/>Gelatinous-signed Fedora kernel + SELinux + Secure Boot]
+  akmods[ublue-os/akmods:ogc-44] --> gbase
   base --> gbase[gaming-base<br/>OGC kernel + gaming RPMs + Steam/i686 slice]
   gbase --> gaming[gaming<br/>finalized OGC + isolated native Steam]
   gbase --> gnv[gaming-nvidia<br/>NVIDIA userspace + container-toolkit + open modules]

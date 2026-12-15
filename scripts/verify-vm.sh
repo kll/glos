@@ -348,6 +348,19 @@ echo "=== 3. Checking cosmic-greeter, resolved, avahi, printing, zram, oomd, fir
 for unit in cosmic-greeter.service cosmic-greeter-daemon.service accounts-daemon.service power-profiles-daemon.service systemd-resolved.service NetworkManager.service avahi-daemon.service cups.socket cups-browsed.service systemd-oomd.service fwupd-refresh.timer firewalld.service uupd.timer; do
     active="$(ssh_vm "systemctl is-active ${unit}" || true)"
     echo "  ${unit}: ${active}"
+    # cups-browsed exits successfully when the distro disables all discovery.
+    # Still require evidence that it actually ran, and keep cups.socket mandatory.
+    if [[ "$unit" == cups-browsed.service && "$active" == inactive ]]; then
+        ssh_vm '
+            set -e
+            grep -Eiq "^BrowseRemoteProtocols[[:space:]]+none[[:space:]]*$" /etc/cups/cups-browsed.conf
+            if grep -Eiq "^[[:space:]]*(BrowsePoll|BrowseLocalProtocols)[[:space:]]" /etc/cups/cups-browsed.conf; then exit 1; fi
+            test "$(systemctl show cups-browsed -p ExecMainStartTimestampMonotonic --value)" -gt 0
+            test "$(systemctl show cups-browsed -p Result --value)" = success
+            test "$(systemctl show cups-browsed -p ExecMainStatus --value)" = 0
+        '
+        continue
+    fi
     [[ "${active}" == "active" ]] || { echo "ERROR: ${unit} not active (got '${active}')" >&2; exit 1; }
 done
 vm_hostname="$(ssh_vm 'uname -n')"
