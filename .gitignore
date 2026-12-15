@@ -6,3 +6,5 @@ __pycache__/
 *.qcow2
 *.oci.tar
 .cache/
+signing/payload/
+*.key

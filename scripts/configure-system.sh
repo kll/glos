@@ -356,7 +356,8 @@ rm -rf /usr/lib/selinux/final
 mkdir -m 0700 /usr/lib/selinux/final
 semodule -n -X 300 -i /usr/share/selinux/packages/gelatinous-hummingbird-fixes.cil
 semodule -n -B
-semodule -lfull | grep -qE '^300[[:space:]]+gelatinous-hummingbird-fixes[[:space:]]+cil([[:space:]]|$)'
+# Drain the full list. With pipefail, grep -q can give semodule SIGPIPE (141).
+semodule -lfull | grep -E '^300[[:space:]]+gelatinous-hummingbird-fixes[[:space:]]+cil([[:space:]]|$)' >/dev/null
 
 homedirs=/etc/selinux/targeted/contexts/files/file_contexts.homedirs
 shipped="$(mktemp)"

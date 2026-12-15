@@ -25,7 +25,12 @@ SHA_HEAD="${SHA_HEAD:-$(git describe --always --dirty --abbrev=40 2>/dev/null ||
 IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 REF="${IMAGE_NAME}:${IMAGE_TAG}"
 
+if [[ "${MOK_SIGNED:-0}" == 1 ]]; then
+    digest=$(sha256sum signing/payload/SHA256SUMS)
+    MOK_PAYLOAD=${digest%% *}
+fi
 build_args=(
+    --build-arg "MOK_PAYLOAD=${MOK_PAYLOAD:-}"
     --target "${FLAVOR}"
     --build-arg "ENABLE_SSHD=${ENABLE_SSHD}"
     --build-arg "VERSION=${VERSION}"

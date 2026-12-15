@@ -51,12 +51,12 @@ caller_managed_ovmf=0
 if [[ -n "${OVMF_VARS_PATH}" ]]; then
     OVMF_VARS="${OVMF_VARS_PATH}"
     if [[ "${SNAPSHOT}" == "1" || ! -f "${OVMF_VARS}" ]]; then
-        cp "${OVMF_VARS_SRC}" "${OVMF_VARS}"
+        "$(dirname "$0")/secure-boot/ovmf.sh" "${OVMF_VARS_SRC}" "${OVMF_VARS}"
     fi
     caller_managed_ovmf=1
 elif [[ "${SNAPSHOT}" == "1" ]]; then
     OVMF_VARS="$(mktemp -p /var/tmp gelatinous-ovmf-vars.XXXXXX.fd)"
-    cp "${OVMF_VARS_SRC}" "${OVMF_VARS}"
+    "$(dirname "$0")/secure-boot/ovmf.sh" "${OVMF_VARS_SRC}" "${OVMF_VARS}"
 else
     if [[ "${SECURE_BOOT}" == "1" ]]; then
         OVMF_VARS="${OUT_DIR}/OVMF_VARS.secboot.fd"
@@ -64,7 +64,7 @@ else
         OVMF_VARS="${OUT_DIR}/OVMF_VARS.fd"
     fi
     if [[ ! -f "${OVMF_VARS}" ]]; then
-        cp "${OVMF_VARS_SRC}" "${OVMF_VARS}"
+        "$(dirname "$0")/secure-boot/ovmf.sh" "${OVMF_VARS_SRC}" "${OVMF_VARS}"
     fi
     caller_managed_ovmf=1
 fi

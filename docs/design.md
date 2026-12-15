@@ -12,9 +12,9 @@ stale quickly — verify against current upstream before relying on specifics.
 - One common COSMIC base, built once, with Homebrew, `ujust`, `uupd`, and
   Flatpak/Flathub everywhere.
 - Three published images:
-  - **work**: base + Hummingbird's Fedora-signed kernel (`7.3.6-200.fc44+`),
-    security-hardened (`btrfs` + composefs, SELinux Enforcing, upstream-signed
-    Secure Boot with no custom MOK).
+  - **work**: base + Hummingbird's Fedora kernel (`7.3.6-200.fc44+`),
+    security-hardened (`btrfs` + composefs, SELinux Enforcing, Gelatinous MOK
+    for Secure Boot releases).
   - **gaming**: base + Dakota-style isolated native Steam (private 32-bit
     runtime outside the host rpmdb), `x86_64` `gamescope`/`gamemode`/`mangohud`,
     controller rules, and the OGC kernel.
@@ -44,7 +44,7 @@ Both are next-generation Project Bluefin tracks targeting the same four flavors
 **Decision:** Follow **Utahraptor**. Standard `Containerfile`s + RPMs avoid
 BuildStream's infrastructure tax, let us seed COSMIC packaging from Fedora
 dist-git specs, give us **SELinux Enforcing** out of the box, keep a path to
-upstream-signed Secure Boot without custom MOK on the `work` image, and allow
+a common Secure Boot authority across flavors, and allow
 direct `COPY --from=` reuse of Universal Blue OCI artifacts (`ublue-os/brew`,
 `projectbluefin/common`).
 
@@ -57,8 +57,8 @@ likewise hosted on **GitHub** (`github.com/kll/glos`):
   under the `kll` namespace (e.g., `/work`, `/gaming`, `/gaming-nvidia`, and
   optionally `/packages`) so they do not collide with any flat
   `ghcr.io/kll/glos*` legacy packages.
-- **CI/CD:** `.github/workflows/build.yml` + GitHub Actions `ubuntu-24.04` runners.
-  - Note: Public GitHub-hosted `ubuntu-24.04` runners provide 4 vCPU and 16 GB RAM
+- **CI/CD:** `.github/workflows/build.yml` + GitHub Actions `ubuntu-26.04` runners.
+  - Note: Public GitHub-hosted `ubuntu-26.04` runners provide 4 vCPU and 16 GB RAM
     with unlimited minutes (observed ~85 GB free disk initially, ~115 GB after
     toolchain cleanup). A single `build` job runs `scripts/ci-build-image.sh`
     inside pinned `quay.io/podman/stable:v6.2.1-immutable` with host
@@ -140,8 +140,8 @@ OCI image:
      no desktop (note: ships only `glibc-minimal-langpack` and minimal firmware,
      so `glibc-all-langpacks`, hardware firmware, `btrfs-progs`, and desktop
      daemons must be explicitly installed). Because `kernel-ark!4899` landed in
-     Fedora `7.3.6-200.fc44`, `work` keeps Hummingbird's Fedora-signed kernel
-     without a custom kernel rebuild.
+     Fedora `7.3.6-200.fc44`, `work` can use the upstream Fedora kernel. CI
+     replaces its PE signature without a kernel rebuild.
    - **Prebuilt OGC kernel & NVIDIA modules (gaming flavors):** In Milestone 2B,
      `Containerfile.kernel` compiled OGC and NVIDIA modules from source while
      waiting for the upstream btrfs `fs-verity` fix (`dcf8811f63af`). Once
@@ -219,16 +219,16 @@ OCI image:
 
 | Image | Base | Extra layer | Kernel |
 |---|---|---|---|
-| `work` | common COSMIC base | hardening config (kargs, sysctl, modprobe) | Hummingbird / Fedora signed kernel (`7.3.6+`, Secure Boot ready) |
-| `gaming` | common COSMIC base | Dakota-style isolated native Steam (`steam-launcher` + private 32-bit runtime outside host rpmdb via `ld.so.conf.d`), `x86_64` `gamescope`/`gamemode`/`mangohud` + `mangohud.i686`, controller rules | Prebuilt OGC kernel (`ublue-os/akmods:ogc-44`, `7.3.8-ogc1.1.fc44`) |
+| `work` | common COSMIC base | hardening config (kargs, sysctl, modprobe) | Fedora kernel signed with the Gelatinous MOK in CI |
+| `gaming` | common COSMIC base | Dakota-style isolated native Steam (`steam-launcher` + private 32-bit runtime outside host rpmdb via `ld.so.conf.d`), `x86_64` `gamescope`/`gamemode`/`mangohud` + `mangohud.i686`, controller rules | Prebuilt OGC kernel (`ublue-os/akmods:ogc-44`) |
 | `gaming-nvidia` | `gaming-base` | NVIDIA userspace (`--no-kernel-module --no-install-libglvnd --no-libglx-indirect --no-systemd --compat32-libdir=lib/i386-linux-gnu`), `nvidia-device-nodes.service`, `nvidia-container-toolkit`, `libva-nvidia-driver` | Prebuilt OGC kernel + NVIDIA open modules (`ublue-os/akmods-nvidia-open:ogc-44`) |
 
 ```mermaid
 flowchart LR
   hum[Fedora Hummingbird<br/>os-minimal 7.3.6+] --> base[common COSMIC base<br/>COSMIC + firmware + btrfs + brew + ujust + uupd]
   pkgs[Fedora 44 / packages OCI<br/>COSMIC RPMs bind-mounted] --> base
-  base --> work[work<br/>signed Fedora kernel + SELinux + Secure Boot]
-  akmods[ublue-os/akmods:ogc-44<br/>7.3.8-ogc1.1.fc44] --> gbase
+  base --> work[work<br/>Gelatinous-signed Fedora kernel + SELinux + Secure Boot]
+  akmods[ublue-os/akmods:ogc-44] --> gbase
   base --> gbase[gaming-base<br/>OGC kernel + gaming RPMs + Steam/i686 slice]
   gbase --> gaming[gaming<br/>finalized OGC + isolated native Steam]
   gbase --> gnv[gaming-nvidia<br/>NVIDIA userspace + container-toolkit + open modules]
@@ -238,29 +238,10 @@ flowchart LR
 ## Security hardening (`work` image)
 
 - **SELinux Enforcing:** Inherited out of the box from Hummingbird/Fedora.
-- **Secure Boot:**
-  - `kernel-ark!4899` landed in `kernel-7.3.6-200.fc44.x86_64`, so **`work`
-    keeps Hummingbird's Fedora-signed kernel** (`shimx64.efi` → `grubx64.efi`
-    → Fedora-signed kernel) with `btrfs` + composefs and upstream-signed Secure
-    Boot — no custom kernel rebuild and no custom MOK (avoiding unsigned
-    out-of-tree kmods like `v4l2loopback` on `work`).
-  - For **`gaming` / `gaming-nvidia`**: both flavors consume prebuilt
-    `ghcr.io/ublue-os/akmods:ogc-44` (`7.3.8-ogc1.1.fc44+`) and
-    `ghcr.io/ublue-os/akmods-nvidia-open:ogc-44`. Both the OGC `vmlinuz` PE
-    Authenticode signature and the out-of-tree NVIDIA `.ko.xz` modules are
-    signed with Universal Blue's `ublue kernel` MOK (`O=Universal Blue,
-    OU=kernel signing, CN=ublue kernel`), while in-tree OGC modules are signed
-    with the kernel's build-time autogenerated key (`CONFIG_MODULE_SIG_ALL=y`,
-    ML-DSA-87 / SHA-512) and load cleanly with zero taint. Consequently, **UEFI
-    Secure Boot works on `gaming` and `gaming-nvidia` whenever the
-    `ublue kernel` MOK is enrolled in UEFI NVRAM** (machines that previously ran
-    Bazzite, Bluefin, Aurora, or another Universal Blue image already have it
-    enrolled in NVRAM and continue booting with Secure Boot enabled after
-    `bootc switch`). Fresh machines without the `ublue kernel` MOK enrolled
-    can run `ujust enroll-secure-boot-key` (which queues the vendored
-    `/usr/share/ublue-os/etc/pki/akmods/certs/akmods-ublue.der`—available on
-    all flavors so `work` users can enroll before switching, and verified at
-    build time against OGC `vmlinuz`) or disable Secure Boot.
+- **Secure Boot (Milestone 3C)** keeps the upstream shim and GRUB. Release
+  kernels and external NVIDIA modules share one Gelatinous MOK. Upstream
+  in-tree modules retain their kernel-native signatures. The full path and
+  migration requirements are in [Secure Boot signing](secure-boot.md).
 - **Other hardening:** Read-only composefs `/usr` via `bootc` on `btrfs`, kernel
   `lockdown=integrity` (note: this disables hibernation on `work`), loose
   reverse-path filtering (`rp_filter=2`) + kernel/network sysctl hardening,
@@ -326,8 +307,8 @@ flowchart LR
      prerelease branch builds for bare-metal verification before merging).
    - `renovate.json` configures Mend Renovate (GitHub App) to group
      `BASE_IMAGE`, `BREW_IMAGE`, and `COMMON_IMAGE` daily with auto-merge,
-     group `AKMODS_IMAGE` and `AKMODS_NVIDIA_IMAGE` weekly for manual review
-     alongside `NVIDIA_DRIVER_VERSION`/`NVIDIA_RUN_SHA256`, and track
+     group `AKMODS_IMAGE` and `AKMODS_NVIDIA_IMAGE` weekly for auto-merge
+     when the pinned NVIDIA installer remains compatible, and track
      `UUPD_VERSION`/`UUPD_SHA256` via `github-release-attachments`.
 5. **Milestone 3B — ADR-0001 install media, Ventoy UEFI hybrid ISO, TPM2 LUKS2, OEM `cosmic-initial-setup`, branding, & hardware validation [Complete]:**
    - Base OS adds `cryptsetup`, `tpm2-tools`, `plymouth` (+ `plymouth-system-theme`,
@@ -376,6 +357,14 @@ flowchart LR
      `cosmic-greeter`.
    - Bare-metal checklist documented in `docs/hardware-validation.md`; physical
      bare-metal hardware validation is complete.
+
+6. **Milestone 3C — Common Secure Boot authority [In progress]**
+   - Isolate signing from dependency builds, verify every replacement before
+     publication and retain independent keyless OCI signatures.
+   - Test PRs with throwaway keys. Only protected main releases can use
+     the production key, including scheduled and Renovate-triggered builds.
+   - Verify encrypted cross-flavor switching and rollback under Secure Boot
+     with unchanged PCR 7, then check NVIDIA module loading on hardware.
 
 ## Milestone 1 findings & remaining open questions
 

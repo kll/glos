@@ -12,3 +12,7 @@
 ;    while selinux-policy-targeted-45.28-1.hum1 still labels /usr/lib/selinux
 ;    as policy_src_t (denying dir search to login_pgm).
 (allow login_pgm policy_src_t (dir (getattr search)))
+
+; 3. With targeted 45.29-1.hum1, gssproxy cannot follow the krb5_conf_t
+;    /etc/krb5.conf.d/crypto-policies symlink and fails before reading krb5.
+(allow gssproxy_t krb5_conf_t (lnk_file (read)))

@@ -57,10 +57,14 @@ FROM base AS work
 COPY system_files/work/ /
 
 ARG ENABLE_SSHD=0
+ARG MOK_PAYLOAD=""
 RUN --mount=type=bind,source=scripts/configure-branding.sh,target=/tmp/configure-branding.sh,ro \
+    --mount=type=bind,source=signing,target=/tmp/signing,ro \
+    --mount=type=bind,source=scripts/secure-boot/install.sh,target=/tmp/apply-signatures,ro \
     --mount=type=bind,source=scripts/rebuild-initramfs.sh,target=/tmp/rebuild-initramfs.sh,ro \
     --mount=type=bind,source=scripts/configure-system.sh,target=/tmp/configure-system.sh,ro \
     --mount=type=bind,source=scripts/clean-stage.sh,target=/tmp/clean-stage.sh,ro \
+    /tmp/apply-signatures work && \
     /tmp/configure-branding.sh --static work && \
     /tmp/rebuild-initramfs.sh && \
     /tmp/configure-system.sh work && \
@@ -123,10 +127,14 @@ COPY system_files/gaming/ /
 FROM gaming-base AS gaming
 
 ARG ENABLE_SSHD=0
+ARG MOK_PAYLOAD=""
 RUN --mount=type=bind,source=scripts/configure-branding.sh,target=/tmp/configure-branding.sh,ro \
+    --mount=type=bind,source=signing,target=/tmp/signing,ro \
+    --mount=type=bind,source=scripts/secure-boot/install.sh,target=/tmp/apply-signatures,ro \
     --mount=type=bind,source=scripts/rebuild-initramfs.sh,target=/tmp/rebuild-initramfs.sh,ro \
     --mount=type=bind,source=scripts/configure-system.sh,target=/tmp/configure-system.sh,ro \
     --mount=type=bind,source=scripts/clean-stage.sh,target=/tmp/clean-stage.sh,ro \
+    /tmp/apply-signatures gaming && \
     /tmp/configure-branding.sh --static gaming && \
     /tmp/rebuild-initramfs.sh && \
     /tmp/configure-system.sh gaming && \
@@ -172,10 +180,14 @@ RUN --mount=type=bind,from=akmods-nvidia,source=/rpms/kmods,target=/tmp/akmods-k
 COPY system_files/gaming-nvidia/ /
 
 ARG ENABLE_SSHD=0
+ARG MOK_PAYLOAD=""
 RUN --mount=type=bind,source=scripts/configure-branding.sh,target=/tmp/configure-branding.sh,ro \
+    --mount=type=bind,source=signing,target=/tmp/signing,ro \
+    --mount=type=bind,source=scripts/secure-boot/install.sh,target=/tmp/apply-signatures,ro \
     --mount=type=bind,source=scripts/rebuild-initramfs.sh,target=/tmp/rebuild-initramfs.sh,ro \
     --mount=type=bind,source=scripts/configure-system.sh,target=/tmp/configure-system.sh,ro \
     --mount=type=bind,source=scripts/clean-stage.sh,target=/tmp/clean-stage.sh,ro \
+    /tmp/apply-signatures gaming-nvidia && \
     /tmp/configure-branding.sh --static gaming-nvidia && \
     /tmp/rebuild-initramfs.sh && \
     /tmp/configure-system.sh gaming-nvidia && \
