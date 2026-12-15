@@ -43,12 +43,11 @@ sync
 ## 2. Firmware, Live Boot, & ADR-0001 Installation
 
 1. **Firmware settings:**
-   - **`work`:** Enable **UEFI Secure Boot** (standard Microsoft/Fedora third-party UEFI CA keys; no custom MOK required outside Ventoy's own Ventoy MOK) and **TPM 2.0**.
-   - **`gaming` / `gaming-nvidia`:** Disable Secure Boot (or enroll the `ublue kernel` MOK used by prebuilt `akmods*` kernels and NVIDIA open modules).
+   - **CI releases, all flavors** — Enable Secure Boot and TPM 2.0. [Enroll the Gelatinous MOK](secure-boot.md) before starting the installer. Local builds without `MOK_SIGNED=1` retain the upstream kernel authorities.
 2. **Live boot & installation (`gnome-setup`):** Boot the `.iso` (via Ventoy or UEFI USB). Select `Gelatinous OS Live (try or install)`, confirm it boots into COSMIC Wayland (`liveuser`) with Google Chrome on the dock, working Wi-Fi, `.local` mDNS, and autostarts **gnome-setup**:
    - Step through **Welcome** (Language), **Keyboard Layout**, **Prerelease Warning / EULA**, and click **Install Now** on **Welcome Gelatinous OS** (`glos-logo` slime mascot). *(You can click **Try Gelatinous OS** or launch **Google Chrome** from the dock in live mode to test Wi-Fi, browsing, and `.local` mDNS first.)*
 3. **Install modes:**
-   - **Encrypted + TPM 2.0 (default when UEFI Secure Boot is enabled):** Leave *Encrypt Disk* enabled, select the target NVMe/SATA disk (`gelatinous-sysinstall-post` persists `/etc/localtime`, locale, keymap, unique filesystem UUIDs, and `/EFI/BOOT/fbx64.efi`), and record/save the recovery key & QR code on **Back Up Recovery Key**, then click **Reboot**. *(Note: Automatic PCR 7 TPM2 unlock is only enabled when UEFI Secure Boot is active; with Secure Boot disabled—such as `gaming` / `gaming-nvidia`—the installer prompts for a user disk passphrase plus recovery key instead. On first boot, `gelatinous-luks-guard.service` verifies no empty-passphrase keyslot was left behind by an interrupted setup.)*
+   - **Encrypted + TPM 2.0 (default when UEFI Secure Boot is enabled):** Leave *Encrypt Disk* enabled, select the target NVMe/SATA disk (`gelatinous-sysinstall-post` persists `/etc/localtime`, locale, keymap, unique filesystem UUIDs, and `/EFI/BOOT/fbx64.efi`), and record/save the recovery key & QR code on **Back Up Recovery Key**, then click **Reboot**. *(Note: Automatic PCR 7 TPM2 unlock is only enabled when UEFI Secure Boot is active; with Secure Boot disabled the installer prompts for a user disk passphrase plus recovery key instead. On first boot, `gelatinous-luks-guard.service` verifies no empty-passphrase keyslot was left behind by an interrupted setup.)*
    - **Unencrypted (optional pass):** Toggle *Encrypt Disk* off and confirm the target boots without `/etc/crypttab` or `rd.luks.uuid`.
 
 ## 3. First Boot (`cosmic-initial-setup` OEM), TPM2 Unlock, & Login

@@ -76,7 +76,7 @@
       "automerge": true
     },
     {
-      "description": "Group prebuilt OGC kernel and NVIDIA open akmods images weekly for manual review so NVIDIA_DRIVER_VERSION and NVIDIA_RUN_SHA256 can be updated in sync.",
+      "description": "Auto-merge paired OGC and NVIDIA digest updates only after extraction, signing and driver compatibility checks pass.",
       "matchManagers": [
         "dockerfile"
       ],
@@ -88,11 +88,12 @@
         "ghcr.io/ublue-os/akmods-nvidia-open"
       ],
       "groupName": "OGC kernel and NVIDIA akmods",
+      "matchUpdateTypes": ["digest"],
       "schedule": [
         "before 6am on monday"
       ],
       "pinDigests": true,
-      "automerge": false
+      "automerge": true
     },
     {
       "description": "Auto-merge non-major uupd binary and SHA-256 updates once work CI passes; hold major upgrades for manual review.",

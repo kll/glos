@@ -70,8 +70,8 @@ if [[ -z "${SECURE_BOOT}" ]]; then
     else
         SECURE_BOOT=0
     fi
-elif [[ "${SECURE_BOOT}" == "1" && "${FLAVOR}" != "work" ]]; then
-    echo "ERROR: SECURE_BOOT=1 is only supported for flavor 'work' (got '${FLAVOR}')" >&2
+elif [[ "${SECURE_BOOT}" == "1" && "${FLAVOR}" != "work" && -z "${MOK_CERT:-}" ]]; then
+    echo "ERROR: SECURE_BOOT=1 requires MOK_CERT for gaming (got '${FLAVOR}')" >&2
     exit 1
 fi
 
@@ -138,7 +138,7 @@ QMP_SOCK="${WORK_DIR}/qmp.sock"
 SERIAL_LOG="${WORK_DIR}/vm-serial.log"
 
 truncate -s "${TARGET_SIZE}" "${TARGET_DISK}"
-cp "${OVMF_VARS_SRC}" "${OVMF_VARS}"
+"$(dirname "$0")/secure-boot/ovmf.sh" "${OVMF_VARS_SRC}" "${OVMF_VARS}"
 
 find_free_port() {
     local port="$1"
@@ -642,6 +642,7 @@ check_system_clean() {
     failed_units="$(ssh_vm 'systemctl --failed --no-legend' || true)"
     if [[ -n "${failed_units}" ]]; then
         echo "ERROR: failed systemd units (${phase}):" >&2
+        ssh_vm "journalctl -b -p err --no-pager | tail -40" >&2 || true
         echo "${failed_units}" >&2
         exit 1
     fi
@@ -1381,6 +1382,45 @@ ssh_vm '
     su - cosmic -c "export XDG_RUNTIME_DIR=/run/user/1000; podman info --format \"rootless={{.Host.Security.Rootless}}\"" | grep -qx "rootless=true"
 '
 check_no_avc_denials "stage2-post-login"
+# Opt-in paired VM test. Both local images need sshd and the same MOK.
+if [[ -n "${SWITCH_IMAGE:-}" ]]; then
+    [[ "$SECURE_BOOT" == 1 && "$UNENCRYPTED" == 0 && -n "${MOK_CERT:-}" ]] || {
+        echo "SWITCH_IMAGE requires Secure Boot, encrypted install and MOK_CERT" >&2
+        exit 1
+    }
+    expected=$(podman image inspect --format '{{ index .Config.Labels "io.gelatinous.flavor" }}' "$SWITCH_IMAGE")
+    [[ "$expected" != "$FLAVOR" && "$expected" =~ ^(work|gaming|gaming-nvidia)$ ]]
+    pcr=$(ssh_vm 'cat /sys/class/tpm/tpm0/pcr-sha256/7')
+    [[ "$pcr" =~ ^[[:xdigit:]]{64}$ ]]
+    for phase in switch rollback; do
+        if [[ "$phase" == switch ]]; then
+            podman save --format oci-archive "$SWITCH_IMAGE" | \
+                ssh -i "$SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=no \
+                    -o UserKnownHostsFile=/dev/null -p "$SSH_PORT" root@127.0.0.1 \
+                    'cat > /var/tmp/switch.oci'
+            ssh_vm 'bootc switch --transport oci-archive /var/tmp/switch.oci'
+        else
+            expected="$FLAVOR"
+            ssh_vm 'bootc rollback'
+        fi
+        poweroff_vm
+        stop_swtpm
+        start_swtpm
+        launch_qemu installed 1 "$WORK_DIR/$phase.log"
+        wait_for_ssh 120 "$WORK_DIR/$phase.log"
+        check_system_clean "$phase"
+        [[ "$(ssh_vm 'cat /sys/class/tpm/tpm0/pcr-sha256/7')" == "$pcr" ]]
+        ssh_vm 'grep -q "\[integrity\]" /sys/kernel/security/lockdown && grep -q "rd.luks.uuid=" /proc/cmdline'
+        case "$expected" in
+            work) ssh_vm '! uname -r | grep -q ogc' ;;
+            gaming) ssh_vm 'uname -r | grep -q ogc && test ! -e /usr/bin/nvidia-smi' ;;
+            gaming-nvidia) ssh_vm 'uname -r | grep -q ogc && test -e /usr/bin/nvidia-smi' ;;
+        esac
+        echo "Verified unattended $phase to $expected with unchanged PCR 7"
+    done
+    ssh_vm 'rm -f /var/tmp/switch.oci'
+fi
+
 echo "Powering off Stage 2 installed VM..."
 poweroff_vm
 stop_swtpm

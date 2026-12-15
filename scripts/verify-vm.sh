@@ -40,8 +40,8 @@ if [[ -n "${FLAVOR}" ]]; then
             exit 1
             ;;
     esac
-    if [[ "${SECURE_BOOT}" == "1" && "${FLAVOR}" != "work" ]]; then
-        echo "ERROR: SECURE_BOOT=1 is only supported for flavor 'work' (got '${FLAVOR}'; OGC/NVIDIA kernels require MOK enrollment)" >&2
+    if [[ "${SECURE_BOOT}" == "1" && "${FLAVOR}" != "work" && -z "${MOK_CERT:-}" ]]; then
+        echo "ERROR: SECURE_BOOT=1 requires MOK_CERT for gaming (got '${FLAVOR}'; OGC/NVIDIA kernels require MOK enrollment)" >&2
         exit 1
     fi
 fi
@@ -424,9 +424,18 @@ elif [[ "${FLAVOR}" != "${detected_flavor}" ]]; then
 fi
 echo "=== 3b. Running flavor-specific checks (${FLAVOR}, SECURE_BOOT=${SECURE_BOOT}) ==="
 
-if [[ "${SECURE_BOOT}" == "1" && "${FLAVOR}" != "work" ]]; then
-    echo "ERROR: SECURE_BOOT=1 is only supported for flavor 'work' (detected '${FLAVOR}'; OGC/NVIDIA kernels require MOK enrollment)" >&2
+if [[ "${SECURE_BOOT}" == "1" && "${FLAVOR}" != "work" && -z "${MOK_CERT:-}" ]]; then
+    echo "ERROR: SECURE_BOOT=1 requires MOK_CERT for gaming (detected '${FLAVOR}'; OGC/NVIDIA kernels require MOK enrollment)" >&2
     exit 1
+fi
+
+if [[ "${SECURE_BOOT}" == "1" ]]; then
+    sb_state="$(ssh_vm 'python3 -c "import glob, pathlib; p = sorted(glob.glob(\"/sys/firmware/efi/efivars/SecureBoot-*\"))[0]; data = pathlib.Path(p).read_bytes(); print(data[4] if len(data) >= 5 else -1)"')"
+    echo "UEFI SecureBoot efivar state: ${sb_state}"
+    [[ "${sb_state}" == "1" ]] || { echo "ERROR: UEFI Secure Boot is not active (got '${sb_state}')" >&2; exit 1; }
+    if [[ -n "${MOK_CERT:-}" ]]; then
+        ssh_vm 'grep -q "\[integrity\]" /sys/kernel/security/lockdown'
+    fi
 fi
 
 if [[ "${FLAVOR}" == "work" ]]; then
@@ -457,11 +466,6 @@ if [[ "${FLAVOR}" == "work" ]]; then
             exit 1
         fi
     done
-    if [[ "${SECURE_BOOT}" == "1" ]]; then
-        sb_state="$(ssh_vm 'python3 -c "import glob, pathlib; p = sorted(glob.glob(\"/sys/firmware/efi/efivars/SecureBoot-*\"))[0]; data = pathlib.Path(p).read_bytes(); print(data[4] if len(data) >= 5 else -1)"')"
-        echo "UEFI SecureBoot efivar state: ${sb_state}"
-        [[ "${sb_state}" == "1" ]] || { echo "ERROR: UEFI Secure Boot is not active (got '${sb_state}')" >&2; exit 1; }
-    fi
     ssh_vm 'test ! -e /usr/bin/steam && test ! -e /usr/bin/nvidia-smi' || {
         echo "ERROR: unexpected gaming/NVIDIA binaries present on work VM" >&2
         exit 1

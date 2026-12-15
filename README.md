@@ -4,7 +4,11 @@ Custom **COSMIC** `bootc` OS images built on **Fedora Hummingbird** (`quay.io/hu
 
 See [docs/design.md](docs/design.md) for architecture, target image flavors (`work`, `gaming`, `gaming-nvidia`), and rollout milestones.
 
-## Current Status — Milestone 3B
+## Current Status — Milestone 3C
+
+**Secure Boot migration required before updating.** All three CI images now require
+the Gelatinous MOK when Secure Boot is enabled. Read the [signing and enrollment
+guide](docs/secure-boot.md) before rollout. Keep your recovery key available.
 
 - **Base OS & CI (`work`, `gaming`, `gaming-nvidia`):** Automated GitHub Actions CI ([.github/workflows/build.yml](.github/workflows/build.yml)) builds all three flavors (`ghcr.io/kll/glos/{work,gaming,gaming-nvidia}`) in a single shared-cache job, runs static checks, `bootc container lint --fatal-warnings`, and [scripts/test-image-contract.sh](scripts/test-image-contract.sh), and signs/verifies digests keylessly with Sigstore OIDC/Cosign. The common base includes `cryptsetup`, `tpm2-tools`, `plymouth`, `tpm2-tss` dracut support, `fastfetch` + `kll/glos` branding (`glos-logo`, Plymouth `watermark.png`, default Gelatinous avatar), native `google-chrome-stable` pinned on the COSMIC dock, host `.local` mDNS (`resolved` + NetworkManager), Wi-Fi plumbing (`NetworkManager-wifi`, `wpa_supplicant`, `wireless-regdb`), dynamic `greetd` routing (`gelatinous-greetd-config` via `/run/greetd/cosmic-greeter-runtime.toml`), first-boot `cosmic-initial-setup` OEM onboarding + `gelatinous-oem-handoff.{path,service}`, `gelatinous-luks-guard.service` (first-boot empty-passphrase LUKS2 guard), and `gelatinous-tpm2-reenroll.service` for automatic Ventoy PCR 0 → PCR 7 TPM2 upgrades when UEFI Secure Boot is active.
 - **Prebuilt OGC Gaming Kernels (`gaming` / `gaming-nvidia`):** Consumes upstream `v7.3.8-ogc1` (`7.3.8-ogc1.1.fc44.x86_64`, which includes the btrfs `fs-verity` partial-folio backport) and matching `620.85.02` NVIDIA open kernel modules directly from `ghcr.io/ublue-os/akmods:ogc-44` and `ghcr.io/ublue-os/akmods-nvidia-open:ogc-44`—eliminating local/CI source kernel compilation.
@@ -34,7 +38,9 @@ gh workflow run build.yml --ref <branch>
 gh workflow run build.yml --ref <branch> -f flavor=gaming-nvidia -f tag_slug=nv-test
 ```
 
-Test on an existing system or wrap into a local installer ISO:
+Each prerelease run has its own disposable MOK. Test in a VM with the
+`enrollment-certificate` artifact from that run. Use images from the same
+run for switch tests. In that VM, or when building local test media:
 
 ```bash
 sudo bootc switch ghcr.io/kll/glos/gaming-nvidia:test-<slug>

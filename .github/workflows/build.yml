@@ -114,18 +114,102 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
           echo "Planned flavors='${flavors}', publish_mode=${publish_mode}, prerelease_slug=${prerelease_slug:-<none>}"
 
+  kernel-inputs:
+    name: Extract pinned boot payloads
+    needs: lint-static
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libarchive-tools podman
+          scripts/secure-boot/extract.sh "$RUNNER_TEMP/unsigned"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-boot
+          path: ${{ runner.temp }}/unsigned/
+          retention-days: 1
+          if-no-files-found: error
+
+  kernel-sign:
+    name: Sign and verify boot payloads
+    needs: kernel-inputs
+    runs-on: ubuntu-24.04
+    # Also restrict the production environment to the main branch in GitHub.
+    environment: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'secure-boot-signing' || 'secure-boot-test' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/secure-boot
+            signing
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-boot
+          path: ${{ runner.temp }}/unsigned
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y sbsigntool
+      - name: Sign with the production MOK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          MOK_KEY: ${{ secrets.MOK_KEY }}
+          MOK_PASSWORD: ${{ secrets.MOK_PASSWORD }}
+        run: python3 scripts/secure-boot/sign.py release "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/signed"
+      - name: Exercise the same signer with a disposable MOK
+        if: github.ref != 'refs/heads/main' || github.event_name == 'pull_request'
+        run: |
+          scripts/secure-boot/test-release.sh "$RUNNER_TEMP/unsigned"
+          python3 scripts/secure-boot/sign.py test "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/signed"
+      - run: cd "$RUNNER_TEMP/signed" && sha256sum * > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-boot
+          path: ${{ runner.temp }}/signed/
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: enrollment-certificate
+          path: ${{ runner.temp }}/signed/gelatinous.der
+          if-no-files-found: error
+
   build:
     name: Build & test images
+    # Required checks must fail explicitly if the signer or extraction failed.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     needs:
       - lint-static
+      - kernel-sign
     timeout-minutes: 90
     permissions:
       contents: read
       packages: write
     steps:
+      - name: Require validated boot payloads
+        if: needs.kernel-sign.result != 'success' || needs.lint-static.result != 'success'
+        run: exit 1
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: signed-boot
+          path: signing/payload
+      - name: Check signing manifest and production certificate
+        run: |
+          (cd signing/payload && sha256sum -c SHA256SUMS)
+          if [[ "${{ needs.lint-static.outputs.publish_mode }}" == release ]]; then
+            cmp signing/gelatinous.der signing/payload/gelatinous.der
+          fi
 
       - name: Reclaim runner disk space
         run: |
@@ -176,6 +260,7 @@ jobs:
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "${STORAGE_DIR}:/var/lib/containers" \
             -v "${OUT_DIR}:/ci-out" \
+            -e MOK_SIGNED=1 \
             -e CI=true \
             -e GITHUB_ACTIONS=true \
             -e CI_CONFIGURE_STORAGE=1 \

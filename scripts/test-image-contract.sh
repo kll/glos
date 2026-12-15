@@ -67,6 +67,10 @@ if [[ "${FLAVOR}" == "gaming-nvidia" ]]; then
     mount_args+=(--mount "type=bind,source=${REPO_ROOT}/packages/gaming-nvidia.toml,target=/tmp/gaming-nvidia.toml,ro")
 fi
 
+if [[ "${MOK_SIGNED:-0}" == 1 ]]; then
+    mount_args+=(--mount "type=bind,source=${REPO_ROOT}/signing/payload,target=/tmp/signed,ro")
+fi
+
 podman run --rm -i \
     --security-opt label=disable \
     "${mount_args[@]}" \
@@ -76,6 +80,21 @@ set -euo pipefail
 
 FLAVOR="$1"
 ALLOW_SSHD="$2"
+signed=0
+if [[ -d /tmp/signed ]]; then
+    signed=1
+    (cd /tmp/signed && sha256sum -c SHA256SUMS)
+    cmp /tmp/signed/gelatinous.der /usr/share/gelatinous/secure-boot/gelatinous.der
+    cmp "/tmp/signed/${FLAVOR%-nvidia}" /usr/lib/modules/*/vmlinuz
+    if [[ "$FLAVOR" != work ]]; then
+        grep -Fx 'kargs = ["lockdown=integrity"]' /usr/lib/bootc/kargs.d/10-gaming-lockdown.toml
+    fi
+    if [[ "$FLAVOR" == gaming-nvidia ]]; then
+        for module in /tmp/signed/*.ko.xz; do
+            cmp "$module" /usr/lib/modules/*/extra/nvidia/"${module##*/}"
+        done
+    fi
+fi
 
 # 1. Manifest RPM closure and forbidden / multilib exclusions.
 mapfile -t required_pkgs < <(python3 - "${FLAVOR}" <<'PY'
@@ -476,6 +495,23 @@ if [[ ${#kvers[@]} -ne 1 ]]; then
     exit 1
 fi
 kver="${kvers[0]}"
+verify_kernel_rpm() {
+    local drift rc=0
+    drift=$(rpm -V "$krpm") || rc=$?
+    if (( rc != 0 )) && [[ -z "$drift" ]]; then return "$rc"; fi
+    # OGC omits %ghost on the removed /boot HMAC. Only the byte-verified
+    # replacement vmlinuz may otherwise change in size, digest and mtime.
+    drift=$(awk -v k="/lib/modules/$kver/vmlinuz" -v signed="$signed" -v flavor="$FLAVOR" '
+        flavor != "work" && $1 == "missing" && $2 ~ /^\/boot\/\.vmlinuz-.*\.hmac$/ {next}
+        signed && $1 ~ /^[S.][.]5[.][.][.][.][T.][.]$/ && ($2 == k || $2 == "/usr" k) {next}
+        {print}
+    ' <<< "$drift")
+    if [[ -n "$drift" ]]; then
+        echo "ERROR: unexpected $krpm RPM drift: $drift" >&2
+        exit 1
+    fi
+}
+
 vmlinuz="/usr/lib/modules/${kver}/vmlinuz"
 kconfig="/usr/lib/modules/${kver}/config"
 initramfs="/usr/lib/modules/${kver}/initramfs.img"
@@ -567,8 +603,7 @@ if [[ "${FLAVOR}" == "work" ]]; then
         echo "ERROR: expected vmlinuz owned by kernel-core-*, got '${krpm}'" >&2
         exit 1
     fi
-    # OGC kernel.spec omits %ghost on /boot/.vmlinuz-*.hmac, whereas Fedora keeps rpm -V clean.
-    rpm -V "${krpm}"
+    verify_kernel_rpm
     rpm -qi "${krpm}" | grep -Eq '^Vendor\s*:\s*Fedora Project$' || {
         echo "ERROR: ${krpm} Vendor is not Fedora Project" >&2
         exit 1
@@ -647,13 +682,7 @@ else
         echo "ERROR: expected vmlinuz owned by kernel-core-*, got '${krpm}'" >&2
         exit 1
     fi
-    # OGC kernel.spec omits %ghost on /boot/.vmlinuz-*.hmac, which clean-stage.sh removes with /boot residue.
-    krpm_drift="$((rpm -V "${krpm}" || true) | grep -vE '^missing     /boot/\.vmlinuz-.*\.hmac$' || true)"
-    if [[ -n "${krpm_drift}" ]]; then
-        echo "ERROR: unexpected ${krpm} RPM drift:" >&2
-        echo "${krpm_drift}" >&2
-        exit 1
-    fi
+    verify_kernel_rpm
     rpm -qi "${krpm}" | grep -Eq '^Vendor\s*:.*OGC' || {
         echo "ERROR: ${krpm} Vendor does not identify OGC" >&2
         exit 1

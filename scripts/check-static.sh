@@ -7,6 +7,7 @@ cd "${REPO_ROOT}"
 shopt -s nullglob
 scripts=(
     scripts/*.sh
+    scripts/secure-boot/*.sh
     iso/raw/*.sh
     iso/raw/src/usr/libexec/*
     system_files/common/usr/libexec/*
@@ -22,7 +23,7 @@ for script in "${scripts[@]}"; do
 done
 echo "bash -n passed for ${#scripts[@]} script(s)."
 
-python3 -m py_compile iso/raw/medium.py iso/raw/test_medium.py
+python3 -m py_compile scripts/secure-boot/*.py iso/raw/medium.py iso/raw/test_medium.py
 python3 -m unittest discover -s iso/raw -p 'test_*.py'
 echo "iso/raw/medium.py unit tests passed."
 

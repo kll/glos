@@ -13,8 +13,8 @@ stale quickly — verify against current upstream before relying on specifics.
   Flatpak/Flathub everywhere.
 - Three published images:
   - **work**: base + Hummingbird's Fedora-signed kernel (`7.3.6-200.fc44+`),
-    security-hardened (`btrfs` + composefs, SELinux Enforcing, upstream-signed
-    Secure Boot with no custom MOK).
+    security-hardened (`btrfs` + composefs, SELinux Enforcing, Gelatinous MOK
+    for Secure Boot releases).
   - **gaming**: base + Dakota-style isolated native Steam (private 32-bit
     runtime outside the host rpmdb), `x86_64` `gamescope`/`gamemode`/`mangohud`,
     controller rules, and the OGC kernel.
@@ -43,7 +43,7 @@ Both are next-generation Project Bluefin tracks targeting the same four flavors
 **Decision:** Follow **Utahraptor**. Standard `Containerfile`s + RPMs avoid
 BuildStream's infrastructure tax, let us seed COSMIC packaging from Fedora
 dist-git specs, give us **SELinux Enforcing** out of the box, keep a path to
-upstream-signed Secure Boot without custom MOK on the `work` image, and allow
+a common Secure Boot authority across flavors, and allow
 direct `COPY --from=` reuse of Universal Blue OCI artifacts (`ublue-os/brew`,
 `projectbluefin/common`).
 
@@ -101,7 +101,7 @@ likewise hosted on **GitHub** (`github.com/kll/glos`):
    an in-repo `RENOVATE_TOKEN` or runner job.
 4. **Branch ruleset, auto-merge, & secret scanning:** Under *Settings → General*,
    enable **Allow auto-merge**; under *Settings → Rules → Rulesets*, require
-   `Static checks` and `Build & test work image` before merging into `main` so
+   `Static checks` and `Build & test images` before merging into `main` so
    Renovate's `platformAutomerge` only lands green PRs; under *Settings → Code
    security*, enable **Secret scanning** and **Push protection**.
 
@@ -228,19 +228,10 @@ flowchart LR
 ## Security hardening (`work` image)
 
 - **SELinux Enforcing:** Inherited out of the box from Hummingbird/Fedora.
-- **Secure Boot:**
-  - `kernel-ark!4899` landed in `kernel-7.3.6-200.fc44.x86_64`, so **`work`
-    keeps Hummingbird's Fedora-signed kernel** (`shimx64.efi` → `grubx64.efi`
-    → Fedora-signed kernel) with `btrfs` + composefs and upstream-signed Secure
-    Boot — no custom kernel rebuild and no custom MOK (avoiding unsigned
-    out-of-tree kmods like `v4l2loopback` on `work`).
-  - For **`gaming` / `gaming-nvidia`**: OGC kernel + out-of-tree NVIDIA modules
-    remain unsigned (`projectbluefin/utah#1381`) and require Secure Boot off or
-    a custom MOK until upstream signing is available. Because
-    `CONFIG_SECURITY_LOCKDOWN_LSM=y` selects `CONFIG_MODULE_SIG=y` while
-    `CONFIG_MODULE_SIG_ALL` is disabled in the OGC/NVIDIA build, unsigned OGC
-    and NVIDIA `.ko.zst` modules log a `"module verification failed ... tainting
-    kernel"` (taint `E`) notice on first load until upstream signing is added.
+- **Secure Boot (Milestone 3C)** keeps the upstream shim and GRUB. Release
+  kernels and external NVIDIA modules share one Gelatinous MOK. Upstream
+  in-tree modules retain their kernel-native signatures. The full path and
+  migration requirements are in [Secure Boot signing](secure-boot.md).
 - **Other hardening:** Read-only composefs `/usr` via `bootc` on `btrfs`, kernel
   `lockdown=integrity` (note: this disables hibernation on `work`), loose
   reverse-path filtering (`rp_filter=2`) + kernel/network sysctl hardening,
@@ -354,6 +345,14 @@ flowchart LR
      `cosmic-greeter`.
    - Bare-metal checklist documented in `docs/hardware-validation.md`. Physical
      AMD/Intel/NVIDIA Turing+ hardware testing remains ongoing on bare metal.
+
+6. **Milestone 3C — Common Secure Boot authority [In progress]**
+   - Isolate signing from dependency builds, verify every replacement before
+     publication and retain independent keyless OCI signatures.
+   - Test PRs with throwaway keys. Only protected main releases can use
+     the production key, including scheduled and Renovate-triggered builds.
+   - Verify encrypted cross-flavor switching and rollback under Secure Boot
+     with unchanged PCR 7, then check NVIDIA module loading on hardware.
 
 ## Milestone 1 findings & remaining open questions
 
