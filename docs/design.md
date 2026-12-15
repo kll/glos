@@ -363,8 +363,10 @@ flowchart LR
      publication and retain independent keyless OCI signatures.
    - Test PRs with throwaway keys. Only protected main releases can use
      the production key, including scheduled and Renovate-triggered builds.
-   - Verify encrypted cross-flavor switching and rollback under Secure Boot
-     with unchanged PCR 7, then check NVIDIA module loading on hardware.
+   - [Physical validation](hardware-validation.md#encrypted-flavor-switching)
+     confirmed unattended Work → Gaming switching and Gaming → Work rollback
+     under Secure Boot with unchanged PCR 7. NVIDIA module loading still
+     needs verification on hardware.
 
 ## Milestone 1 findings & remaining open questions
 

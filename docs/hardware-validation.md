@@ -58,6 +58,51 @@ sync
    - After clicking **Finish**, confirm `gelatinous-oem-handoff.service` transfers OEM settings to your new `UID 1000` user, `greetd` transitions automatically to **`cosmic-greeter`**, and logging in lands cleanly on the COSMIC desktop with **Google Chrome** on the dock and no repeat initial setup wizard.
 2. **Recovery key test:** Temporarily clear or disable TPM unlock (or test a TPM-less boot / `systemd-cryptenroll` check), verify the graphical Plymouth LUKS prompt (`watermark.png` slime mascot) accepts the saved recovery key, and confirm normal `cosmic-greeter` login.
 
+### Encrypted flavor switching
+
+Use [signed releases](secure-boot.md#switching-between-signed-flavors) from
+the same build. After enrolling the production MOK and setting up TPM unlock,
+reboot Work, switch to Gaming, then roll back to Work. Keep firmware and
+Secure Boot settings unchanged. At each login, record whether the disk
+unlocked without a recovery prompt and run these checks locally.
+
+```bash
+sudo bootc status
+uname -r
+mokutil --sb-state
+sudo mokutil --test-key /usr/share/gelatinous/secure-boot/gelatinous.der
+sudo cat /sys/kernel/security/lockdown
+sudo cat /sys/class/tpm/tpm0/pcr-sha256/7
+sudo journalctl -b -o cat --no-pager -u 'systemd-cryptsetup@*'
+```
+
+Confirm the intended deployment booted with Secure Boot enabled and kernel
+lockdown active. Compare PCR 7 locally across all three boots. Automatic
+unlock alone is inconclusive if multiple TPM enrollments are present.
+
+**Milestone 3C result.** On physical hardware, production build
+[`d6ff8af4`](https://github.com/kll/glos/commit/d6ff8af4599ccc42ed16a35abbd3218062d9163e)
+passed the following checks after a one-time recovery unlock and PCR 7
+reenrollment. Work and Gaming ran different kernels with identical SHA-256
+PCR 7 measurements and integrity lockdown active.
+
+| Transition | Operation | Result |
+| --- | --- | --- |
+| Work → Work | Reboot | Unattended unlock |
+| Work → Gaming | `bootc switch` | Unattended unlock |
+| Gaming → Work | `bootc rollback` to the existing Work deployment | Unattended unlock |
+
+The return trip exercised the existing deployment. A fresh reverse switch
+and physical NVIDIA module loading remain separate tests.
+
+The old TPM policy mismatch disappeared after enrollment cleanup. An
+intermittent `Esys_Unseal` error (`0x00000128`, `TPM2_RC_PCR_CHANGED`)
+also appeared on successful boots. It indicates a PCR changed during the
+operation and does not identify which PCR changed.
+[systemd retries this condition](https://github.com/systemd/systemd/blob/main/src/shared/tpm2-util.c).
+If unlock fails or prompts for recovery, check the booted image, Secure
+Boot state, PCR 7 and cryptsetup journal before changing any keyslots.
+
 ## 4. Hardware Matrix Checks
 
 ### Common (All Flavors & Vendors)
@@ -77,7 +122,9 @@ sync
 
 ## 5. Diagnostic Capture Bundle
 
-Run after login on the target hardware to capture a clean validation report:
+Run after login on the target hardware. Keep the raw report private. For
+public issues, summarize the results and omit identifiers, disk UUIDs,
+firmware entries, PCR values, TPM metadata and unredacted logs.
 
 ```bash
 {
