@@ -4,7 +4,7 @@
 ARG SOURCE_IMAGE=invalid.invalid/must-pass-source-image:unset
 # Keep BUILDER_IMAGE on Fedora 44 to match packages/fedora-44.repo and Hummingbird
 # os-minimal's glibc 2.43 / openssl-libs 3.5 (libcrypto.so.3) ABI (F45+ uses 2.44 / 4.0; F46 is Rawhide).
-ARG BUILDER_IMAGE=registry.fedoraproject.org/fedora:44@sha256:cf8ee9c9b81ace2c8f9d8d61508bbced7deba4c98d683b5635633c2f8c796bf7
+ARG BUILDER_IMAGE=registry.fedoraproject.org/fedora:44@sha256:c96e0cfbbc8d1b1b6822c593382f870d9f76abc98c88d60d16a5a7ec1af7658e
 
 # Build systemd-sysinstall, systemd-repart, and systemd-cryptenroll from pinned
 # hanthor/systemd (includes --install-kernel=no / --install-boot-loader=no and

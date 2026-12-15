@@ -720,7 +720,7 @@ fi
 
 ujust_list="$(ssh_vm 'su - cosmic -c "ujust --list"')"
 echo "${ujust_list}"
-for recipe in update toggle-updates clean-system bios status; do
+for recipe in update toggle-updates clean-system bios status enroll-secure-boot-key; do
     grep -qE "(^|[[:space:]])${recipe}([[:space:]]|\$)" <<<"${ujust_list}" || {
         echo "ERROR: ujust --list missing recipe '${recipe}'" >&2
         exit 1

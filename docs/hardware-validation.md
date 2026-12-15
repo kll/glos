@@ -62,7 +62,7 @@ sync
 
 ### Common (All Flavors & Vendors)
 
-- **Wi-Fi, Bluetooth, Chrome, mDNS, & Audio:** Associate to WPA2/WPA3 Wi-Fi, launch Google Chrome from the dock, verify `.local` mDNS resolution (`resolvectl mdns` shows `Global: yes` and `Link ... yes`, `resolvectl status` shows `+mDNS`, and Chrome reaches a local `<host>.local` service), pair a Bluetooth device, play audio over speakers/headset/HDMI, and verify `pipewire` / `wireplumber` sinks.
+- **Wi-Fi, Bluetooth, Chrome, mDNS, & Audio:** Associate to WPA2/WPA3 Wi-Fi, launch Google Chrome from the dock, verify `.local` mDNS resolution (`resolvectl mdns` shows `Global: resolve` and `Link ... resolve`, `resolvectl status` shows `mDNS=resolve`, `avahi-daemon.service` is active, and Chrome reaches a local `<host>.local` service), pair a Bluetooth device, play audio over speakers/headset/HDMI, and verify `pipewire` / `wireplumber` sinks.
 - **Suspend / Resume:** Suspend via COSMIC power menu (`systemctl suspend`), wake after 30s, verify display, Wi-Fi, and USB/Bluetooth recover cleanly without kernel oopses or GPU hangs.
 - **Security & Bootc:** Confirm SELinux `Enforcing`, zero unexpected AVC denials, Secure Boot (`work`), TPM2 PCR 7 slot (`cryptsetup luksDump`), `bootc status`, and `ujust --list`.
 

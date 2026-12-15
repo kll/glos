@@ -35,3 +35,61 @@ status:
     bootc status
     echo ""
     echo "uupd.timer: $(systemctl is-enabled uupd.timer 2>/dev/null || true)"
+
+# Enroll the Secure Boot MOK shipped with this build
+enroll-secure-boot-key:
+    #!/usr/bin/bash
+    set -euo pipefail
+    CERT="/usr/share/gelatinous/secure-boot/gelatinous.der"
+    authority="Gelatinous"
+    if [[ ! -s "$CERT" ]]; then
+        CERT="/usr/share/ublue-os/etc/pki/akmods/certs/akmods-ublue.der"
+        authority="Universal Blue"
+    fi
+    if [[ ! -d /sys/firmware/efi ]]; then
+        echo "UEFI firmware is required to enroll a Secure Boot MOK." >&2
+        exit 1
+    fi
+    if [[ ! -f "${CERT}" ]]; then
+        echo "ERROR: Secure Boot MOK certificate not found at ${CERT}" >&2
+        exit 1
+    fi
+    if ! command -v mokutil >/dev/null 2>&1; then
+        echo "ERROR: mokutil is not installed." >&2
+        exit 1
+    fi
+
+    set +e
+    test_out="$(mokutil --test-key "${CERT}" 2>&1)"
+    test_rc=$?
+    set -e
+    if [[ "${test_rc}" -eq 1 ]] && grep -qE "already enrolled|already in the enrollment request|already in the built-in trusted keyring" <<<"${test_out}"; then
+        if grep -q "already in the enrollment request" <<<"${test_out}"; then
+            echo "${authority} Secure Boot MOK is already queued for enrollment."
+            echo 'Reboot and select "Enroll MOK" in the blue MOK Manager screen to complete enrollment.'
+            exit 0
+        fi
+        echo "${authority} Secure Boot MOK is already enrolled on this system."
+        exit 0
+    elif [[ "${test_rc}" -ne 0 ]]; then
+        echo "ERROR: failed to check MOK enrollment state: ${test_out}" >&2
+        exit "${test_rc}"
+    fi
+
+    sb_state="$(mokutil --sb-state 2>/dev/null || true)"
+    if [[ -n "${sb_state}" ]]; then
+        echo "Current Secure Boot state: ${sb_state}"
+    fi
+    echo "This will queue ${authority} MOK (${CERT}) for UEFI Secure Boot."
+    echo "Verify the certificate fingerprint before enrolling this signing authority."
+    sha256sum "$CERT"
+    if ! gum confirm "Queue ${authority} Secure Boot MOK for enrollment on next reboot?"; then
+        exit 0
+    fi
+
+    sudo mokutil --timeout -1
+    echo ""
+    echo "Enter a temporary one-time password for MOK enrollment (you will enter it once in MOK Manager on next reboot; US QWERTY layout)."
+    sudo mokutil --import "${CERT}"
+    echo ""
+    echo 'MOK enrollment queued. On next reboot, select "Enroll MOK" -> "Continue" -> "Yes", enter the password you just set, then select "Reboot".'

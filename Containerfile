@@ -1,8 +1,8 @@
 ARG BASE_IMAGE=quay.io/hummingbird-community/os-minimal:latest@sha256:a5636478c543d300fb760120751502fcb8cb57dcb29f03f8f810ea5e23daf57d
 ARG BREW_IMAGE=ghcr.io/ublue-os/brew:latest@sha256:76e03a8e391b7a333fa9a857ba930e9b8d95c674418db3d09888ce972382db88
 ARG COMMON_IMAGE=ghcr.io/projectbluefin/common:latest@sha256:5fd065af26b34667ceec1853533d5d34bfb64931c6060c9fb48be9b64a69e9bd
-ARG AKMODS_IMAGE=ghcr.io/ublue-os/akmods:ogc-44@sha256:05f8be60273256926802cc8623f1666a4561568b2fe7f3bdc4f06cafe39bb5bc
-ARG AKMODS_NVIDIA_IMAGE=ghcr.io/ublue-os/akmods-nvidia-open:ogc-44@sha256:48e67f8a7d21303883ac0de9fb0be6136cf0350f5a7e127570ccce4f2052012d
+ARG AKMODS_IMAGE=ghcr.io/ublue-os/akmods:ogc-44@sha256:38b9fd01c7ab4951ea8226687afe597986c94835b1f7a85f7a688dd084ddb31f
+ARG AKMODS_NVIDIA_IMAGE=ghcr.io/ublue-os/akmods-nvidia-open:ogc-44@sha256:699cfd0f3bb7f4c03549cb8b3d8ff059467e374273cf06ba1bc8de3e03a69a8c
 
 FROM ${BREW_IMAGE} AS brew
 FROM ${COMMON_IMAGE} AS common

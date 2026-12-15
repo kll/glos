@@ -290,6 +290,14 @@ has_akmods_group = any(
 if not has_akmods_group:
     sys.exit("ERROR: renovate.json missing grouped rule for ghcr.io/ublue-os/akmods and ghcr.io/ublue-os/akmods-nvidia-open")
 print("Renovate OGC akmods group rule check passed.")
+
+mok_cert = root / "system_files" / "common" / "usr" / "share" / "ublue-os" / "etc" / "pki" / "akmods" / "certs" / "akmods-ublue.der"
+if not mok_cert.is_file() or mok_cert.read_bytes()[:2] != b"\x30\x82":
+    sys.exit(f"ERROR: missing or invalid DER X.509 certificate at {mok_cert}")
+just_sys = root / "system_files" / "common" / "usr" / "share" / "ublue-os" / "just" / "20-system.just"
+if "enroll-secure-boot-key:" not in just_sys.read_text(encoding="utf-8"):
+    sys.exit(f"ERROR: {just_sys} missing enroll-secure-boot-key recipe")
+print("Secure Boot MOK cert and ujust recipe check passed.")
 PY
 
 python3 - "${REPO_ROOT}/iso/raw/src/usr/libexec/gelatinous-live-iso" <<'PY'

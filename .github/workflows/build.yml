@@ -53,7 +53,7 @@ env:
 jobs:
   lint-static:
     name: Static checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       flavors: ${{ steps.plan-build.outputs.flavors }}
@@ -61,7 +61,7 @@ jobs:
       prerelease_slug: ${{ steps.plan-build.outputs.prerelease_slug }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run static checks
         run: ./scripts/check-static.sh
@@ -117,9 +117,9 @@ jobs:
   kernel-inputs:
     name: Extract pinned boot payloads
     needs: lint-static
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - run: |
@@ -136,13 +136,13 @@ jobs:
   kernel-sign:
     name: Sign and verify boot payloads
     needs: kernel-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # Also restrict the production environment to the main branch in GitHub.
     environment: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'secure-boot-signing' || 'secure-boot-test' }}
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -183,7 +183,7 @@ jobs:
     name: Build & test images
     # Required checks must fail explicitly if the signer or extraction failed.
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs:
       - lint-static
       - kernel-sign
@@ -196,7 +196,7 @@ jobs:
         if: needs.kernel-sign.result != 'success' || needs.lint-static.result != 'success'
         run: exit 1
       - name: Checkout repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -287,7 +287,7 @@ jobs:
 
   sign:
     name: Sign & verify images
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs:
       - lint-static
       - build

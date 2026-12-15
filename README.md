@@ -10,8 +10,10 @@ See [docs/design.md](docs/design.md) for architecture, target image flavors (`wo
 the Gelatinous MOK when Secure Boot is enabled. Read the [signing and enrollment
 guide](docs/secure-boot.md) before rollout. Keep your recovery key available.
 
-- **Base OS & CI (`work`, `gaming`, `gaming-nvidia`):** Automated GitHub Actions CI ([.github/workflows/build.yml](.github/workflows/build.yml)) builds all three flavors (`ghcr.io/kll/glos/{work,gaming,gaming-nvidia}`) in a single shared-cache job, runs static checks, `bootc container lint --fatal-warnings`, and [scripts/test-image-contract.sh](scripts/test-image-contract.sh), and signs/verifies digests keylessly with Sigstore OIDC/Cosign. The common base includes `cryptsetup`, `tpm2-tools`, `plymouth`, `tpm2-tss` dracut support, `fastfetch` + `kll/glos` branding (`glos-logo`, Plymouth `watermark.png`, default Gelatinous avatar), native `google-chrome-stable` pinned on the COSMIC dock, host `.local` mDNS (`resolved` + NetworkManager), Wi-Fi plumbing (`NetworkManager-wifi`, `wpa_supplicant`, `wireless-regdb`), dynamic `greetd` routing (`gelatinous-greetd-config` via `/run/greetd/cosmic-greeter-runtime.toml`), first-boot `cosmic-initial-setup` OEM onboarding + `gelatinous-oem-handoff.{path,service}`, `gelatinous-luks-guard.service` (first-boot empty-passphrase LUKS2 guard), and `gelatinous-tpm2-reenroll.service` for automatic Ventoy PCR 0 → PCR 7 TPM2 upgrades when UEFI Secure Boot is active.
-- **Prebuilt OGC Gaming Kernels (`gaming` / `gaming-nvidia`):** Consumes upstream `v7.3.8-ogc1` (`7.3.8-ogc1.1.fc44.x86_64`, which includes the btrfs `fs-verity` partial-folio backport) and matching `620.85.02` NVIDIA open kernel modules directly from `ghcr.io/ublue-os/akmods:ogc-44` and `ghcr.io/ublue-os/akmods-nvidia-open:ogc-44`—eliminating local/CI source kernel compilation.
+Milestones 1–3B (including unified GitHub Actions CI / GHCR publishing for all three flavors and bare-metal hardware validation) are complete.
+
+- **Base OS & CI (`work`, `gaming`, `gaming-nvidia`):** Automated GitHub Actions CI ([.github/workflows/build.yml](.github/workflows/build.yml)) builds all three flavors (`ghcr.io/kll/glos/{work,gaming,gaming-nvidia}`) in a single shared-cache job, runs static checks, `bootc container lint --fatal-warnings`, and [scripts/test-image-contract.sh](scripts/test-image-contract.sh), and signs/verifies digests keylessly with Sigstore OIDC/Cosign. The common base includes `cryptsetup`, `tpm2-tools`, `plymouth`, `tpm2-tss` dracut support, `fastfetch` + `kll/glos` branding (`glos-logo`, Plymouth `watermark.png`, default Gelatinous avatar), native `google-chrome-stable` pinned on the COSMIC dock, the `oo7` Secret Service stack (`oo7-daemon`, `oo7-portal`, `pam_oo7.so`, `oo7-cli`, `git-credential-oo7`), host `.local` mDNS (`systemd-resolved` resolve-only + `avahi-daemon` + NetworkManager), Wi-Fi plumbing (`NetworkManager-wifi`, `wpa_supplicant`, `wireless-regdb`), dynamic `greetd` routing (`gelatinous-greetd-config` via `/run/greetd/cosmic-greeter-runtime.toml`), first-boot `cosmic-initial-setup` OEM onboarding + `gelatinous-oem-handoff.{path,service}`, `gelatinous-luks-guard.service` (first-boot empty-passphrase LUKS2 guard), and `gelatinous-tpm2-reenroll.service` for automatic Ventoy PCR 0 → PCR 7 TPM2 upgrades when UEFI Secure Boot is active.
+- **Prebuilt OGC Gaming Kernels (`gaming` / `gaming-nvidia`):** Consumes upstream `v7.3.8-ogc1` (`7.3.8-ogc1.1.fc44.x86_64`, which includes the btrfs `fs-verity` partial-folio backport) and matching `620.85.02` NVIDIA open kernel modules directly from `ghcr.io/ublue-os/akmods:ogc-44` and `ghcr.io/ublue-os/akmods-nvidia-open:ogc-44`—eliminating local/CI source kernel compilation. The enrollment helper `ujust enroll-secure-boot-key` uses the Gelatinous certificate in CI images and the upstream Universal Blue certificate in unmodified local builds.
 - **ADR-0001 Live Install Media & Ventoy UEFI Hybrid ISO (`iso/raw/`):** Layered installer image ([iso/raw/Containerfile](iso/raw/Containerfile)) packaging `hanthor/systemd` (`systemd-sysinstall`/`systemd-repart`/`systemd-cryptenroll`), `hanthor/gnome-setup`, and signed `gcdx64.efi` (`grub2-efi-x64-cdboot`) on COSMIC Wayland (`liveuser` autologin), plus a rootless KVM raw medium builder ([iso/raw/build-raw-image.sh](iso/raw/build-raw-image.sh)) and Ventoy-compatible UEFI hybrid ISO9660 builder ([iso/raw/build-iso.sh](iso/raw/build-iso.sh)) packing `LiveOS/squashfs.img` with Ventoy `pre-pivot` SELinux preservation, TPM2 PCR 7 (or Ventoy PCR 0 → PCR 7) + recovery-key LUKS2 encryption, or optional unencrypted copy.
 - **Automated E2E & Hardware Validation:** [scripts/verify-installer-e2e.sh](scripts/verify-installer-e2e.sh) tests live medium boot (raw disk, UEFI CD-ROM ISO, and direct-`dd` USB ISO), `SysInstall`/`CryptEnroll`, `SECURE_BOOT=1`, `swtpm` TPM2 unlock, `cosmic-initial-setup` OEM → `cosmic-greeter` → desktop transition, and TPM-less Plymouth recovery-key unlock, alongside real Ventoy `1.1.19` QEMU verification and bare-metal testing via [docs/hardware-validation.md](docs/hardware-validation.md).
 
@@ -49,7 +51,7 @@ just iso-from-registry gaming-nvidia test-<slug>
 
 ## Build a Bootable ISO Locally
 
-CI publishes the `bootc` OCI image (`ghcr.io/kll/glos/work`); installer ISOs are built locally (rootlessly, no host `sudo` needed for building) because standard CI artifacts and GitHub Releases cap single assets below the ~4 GiB ISO size.
+CI publishes the `bootc` OCI images (`ghcr.io/kll/glos/{work,gaming,gaming-nvidia}`); installer ISOs are built locally (rootlessly, no host `sudo` needed for building) because standard CI artifacts and GitHub Releases cap single assets below the ~4 GiB ISO size.
 
 ### Prerequisites
 
@@ -82,7 +84,7 @@ just iso gaming
 just iso gaming-nvidia
 ```
 
-*(Freshly installed systems carry the installer layer until their first `bootc upgrade` / `uupd` switches to `TARGET_IMGREF`, defaulting to `ghcr.io/kll/glos/work:latest`.)*
+*(Freshly installed systems carry the installer layer until their first `bootc upgrade` / `uupd` switches to `TARGET_IMGREF`, defaulting to `ghcr.io/kll/glos/<flavor>:latest`.)*
 
 Or without `just`:
 
@@ -137,22 +139,22 @@ All scripts run rootlessly with `podman`, `qemu-system-x86_64`, `/dev/kvm`, and 
 ./scripts/build-image.sh gaming-nvidia
 ./scripts/test-image-contract.sh gaming-nvidia localhost/gelatinous-gaming-nvidia:dev
 
-# 3. Build local VM diagnostic tags (enables sshd in :vm-test images only)
+# 2. Build local VM diagnostic tags (enables sshd in :vm-test images only)
 ENABLE_SSHD=1 IMAGE_TAG=vm-test ./scripts/build-image.sh work
 ENABLE_SSHD=1 IMAGE_TAG=vm-test ./scripts/build-image.sh gaming
 ENABLE_SSHD=1 IMAGE_TAG=vm-test ./scripts/build-image.sh gaming-nvidia
 
-# 4. Install a flavor image to a bootable 20G sparse btrfs disk image
+# 3. Install a flavor image to a bootable 20G sparse btrfs disk image
 OUT_DIR=output/work ./scripts/build-disk.sh localhost/gelatinous-work:vm-test
 OUT_DIR=output/gaming ./scripts/build-disk.sh localhost/gelatinous-gaming:vm-test
 OUT_DIR=output/gaming-nvidia ./scripts/build-disk.sh localhost/gelatinous-gaming-nvidia:vm-test
 
-# 5. Run automated QEMU/KVM boot, SELinux, flavor, greeter, and COSMIC login checks
+# 4. Run automated QEMU/KVM boot, SELinux, flavor, greeter, and COSMIC login checks
 SECURE_BOOT=1 ./scripts/verify-vm.sh --flavor work output/work/bootable.raw
 ./scripts/verify-vm.sh --flavor gaming output/gaming/bootable.raw
 ./scripts/verify-vm.sh --flavor gaming-nvidia output/gaming-nvidia/bootable.raw
 
-# 6. Build and verify ADR-0001 live install media & Ventoy-compatible ISO (TPM2 + Secure Boot + cosmic-initial-setup)
+# 5. Build and verify ADR-0001 live install media & Ventoy-compatible ISO (TPM2 + Secure Boot + cosmic-initial-setup)
 ./iso/raw/build-installer-image.sh work dev
 ./iso/raw/build-iso.sh localhost/gelatinous-work-installer:dev output/iso/gelatinous-work-installer.iso
 ./iso/raw/build-installer-image.sh work vm-test

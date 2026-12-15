@@ -322,7 +322,9 @@ fi
 
 uupd --version >/dev/null
 uupd config-dump >/dev/null
-ujust --list >/dev/null
+command -v mokutil >/dev/null
+test -s /usr/share/ublue-os/etc/pki/akmods/certs/akmods-ublue.der
+ujust --list | grep -qE '(^|[[:space:]])enroll-secure-boot-key([[:space:]]|$)'
 python3 - <<'PY'
 import json, sys, tomllib
 with open("/etc/uupd/config.json", "r", encoding="utf-8") as f:
@@ -688,9 +690,14 @@ else
         exit 1
     }
 
-    python3 - "${vmlinuz}" <<'PY'
+    expected_cert=/usr/share/ublue-os/etc/pki/akmods/certs/akmods-ublue.der
+    if [[ "$signed" == 1 ]]; then expected_cert=/tmp/signed/gelatinous.der; fi
+    python3 - "${vmlinuz}" "$expected_cert" <<'PY'
 import struct, sys
 data = open(sys.argv[1], "rb").read()
+cert_der = open(sys.argv[2], "rb").read()
+if cert_der[:2] != b"\x30\x82":
+    sys.exit(f"ERROR: {sys.argv[2]} is not a valid DER X.509 certificate")
 if data[:2] != b"MZ":
     sys.exit("ERROR: vmlinuz missing MZ header")
 pe_off = struct.unpack_from("<I", data, 0x3C)[0]
@@ -703,6 +710,8 @@ if magic != 0x20B:
 sec_off, sec_size = struct.unpack_from("<II", data, opt_off + 112 + 4 * 8)
 if sec_off == 0 or sec_size == 0:
     sys.exit("ERROR: vmlinuz PE security directory is empty (unsigned kernel)")
+if sec_size <= 8 or cert_der not in data[sec_off + 8:sec_off + sec_size]:
+    sys.exit(f"ERROR: vmlinuz PE signature does not embed {sys.argv[2]}")
 PY
 
     for sym in \
@@ -779,6 +788,11 @@ PY
             got_nv_ver="$(modinfo -k "${kver}" -F version "${mod}")"
             if [[ "${got_nv_ver}" != "${nv_ver}" ]]; then
                 echo "ERROR: ${mod} version '${got_nv_ver}' does not match '${nv_ver}'" >&2
+                exit 1
+            fi
+            got_signer="$(modinfo -k "${kver}" -F signer "${mod}")"
+            if [[ -z "$got_signer" || ( "$signed" == 0 && "$got_signer" != "ublue kernel" ) ]]; then
+                echo "ERROR: ${mod} unexpected signer '${got_signer}'" >&2
                 exit 1
             fi
         done
