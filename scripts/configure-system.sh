@@ -185,6 +185,19 @@ test -s /usr/share/ublue-os/etc/pki/akmods/certs/akmods-ublue.der
 ujust --list | grep -qE '(^|[[:space:]])enroll-secure-boot-key([[:space:]]|$)'
 ujust toggle-updates cancel
 
+# Make zsh the default login shell for newly created users across all flavors.
+test -x /usr/bin/zsh
+zsh --version >/dev/null
+test -f /etc/skel/.zshrc
+grep -qx '/usr/bin/zsh' /etc/shells
+grep -qx '/bin/zsh' /etc/shells
+if grep -q '^SHELL=' /etc/default/useradd; then
+    sed -i 's|^SHELL=.*|SHELL=/usr/bin/zsh|' /etc/default/useradd
+else
+    echo 'SHELL=/usr/bin/zsh' >> /etc/default/useradd
+fi
+grep -qx 'SHELL=/usr/bin/zsh' /etc/default/useradd
+
 verify_brew_uid_guards() {
     if [[ -e /var/home/linuxbrew ]]; then
         echo "ERROR: unexpected /var/home/linuxbrew exists during build" >&2
@@ -205,13 +218,17 @@ verify_brew_uid_guards() {
 
     mkdir -p /var/home/linuxbrew/.linuxbrew/bin \
         /var/home/linuxbrew/.linuxbrew/etc/bash_completion.d \
-        /var/home/linuxbrew/.linuxbrew/Homebrew/completions/bash
+        /var/home/linuxbrew/.linuxbrew/Homebrew/completions/bash \
+        /var/home/linuxbrew/.linuxbrew/share/zsh/site-functions
     chmod 0755 /var/home /var/home/linuxbrew /var/home/linuxbrew/.linuxbrew \
         /var/home/linuxbrew/.linuxbrew/bin /var/home/linuxbrew/.linuxbrew/etc \
         /var/home/linuxbrew/.linuxbrew/etc/bash_completion.d \
         /var/home/linuxbrew/.linuxbrew/Homebrew \
         /var/home/linuxbrew/.linuxbrew/Homebrew/completions \
-        /var/home/linuxbrew/.linuxbrew/Homebrew/completions/bash
+        /var/home/linuxbrew/.linuxbrew/Homebrew/completions/bash \
+        /var/home/linuxbrew/.linuxbrew/share \
+        /var/home/linuxbrew/.linuxbrew/share/zsh \
+        /var/home/linuxbrew/.linuxbrew/share/zsh/site-functions
     : > /var/home/linuxbrew/.linuxbrew/Homebrew/completions/bash/brew
     chmod 0644 /var/home/linuxbrew/.linuxbrew/Homebrew/completions/bash/brew
 
@@ -240,8 +257,12 @@ EOF
 
     env -i PATH=/usr/bin:/usr/sbin /bin/sh -c '. /etc/profile.d/brew.sh && test -z "${HOMEBREW_PREFIX:-}"'
     env -i PATH=/usr/bin:/usr/sbin /bin/bash -c 'PS1="$ "; . /etc/profile.d/brew-bash-completion.sh && test -z "${BREW_BASH_COMPLETION:-}"'
+    env -i HOME="${guard_tmp}" PATH=/usr/bin:/usr/sbin /usr/bin/zsh -lc 'test -z "${HOMEBREW_PREFIX:-}" && case ":${FPATH-}:" in *":/home/linuxbrew/.linuxbrew/share/zsh/site-functions:"*) exit 1 ;; esac'
+    env -i HOME="${guard_tmp}" PATH=/usr/bin:/usr/sbin /usr/bin/zsh -ic 'test -z "${HOMEBREW_PREFIX:-}" && case ":${FPATH-}:" in *":/home/linuxbrew/.linuxbrew/share/zsh/site-functions:"*) exit 1 ;; esac'
     setpriv --reuid=65534 --regid=65534 --clear-groups env -i PATH=/usr/bin:/usr/sbin /bin/sh -c '. /etc/profile.d/brew.sh && test -z "${HOMEBREW_PREFIX:-}"'
     setpriv --reuid=65534 --regid=65534 --clear-groups env -i PATH=/usr/bin:/usr/sbin /bin/bash -c 'PS1="$ "; . /etc/profile.d/brew-bash-completion.sh && test -z "${BREW_BASH_COMPLETION:-}"'
+    setpriv --reuid=65534 --regid=65534 --clear-groups env -i HOME="${guard_tmp}" PATH=/usr/bin:/usr/sbin /usr/bin/zsh -lc 'test -z "${HOMEBREW_PREFIX:-}" && case ":${FPATH-}:" in *":/home/linuxbrew/.linuxbrew/share/zsh/site-functions:"*) exit 1 ;; esac'
+    setpriv --reuid=65534 --regid=65534 --clear-groups env -i HOME="${guard_tmp}" PATH=/usr/bin:/usr/sbin /usr/bin/zsh -ic 'test -z "${HOMEBREW_PREFIX:-}" && case ":${FPATH-}:" in *":/home/linuxbrew/.linuxbrew/share/zsh/site-functions:"*) exit 1 ;; esac'
     if [[ -s "${trace_log}" ]]; then
         echo "ERROR: root/nobody triggered Homebrew profile hooks:" >&2
         cat "${trace_log}" >&2
@@ -256,6 +277,19 @@ EOF
             *) exit 1 ;;
         esac
     '
+    for zsh_flag in -lc -ic; do
+        setpriv --reuid=1001 --regid=1001 --clear-groups env -i HOME="${guard_tmp}" PATH=/usr/bin:/usr/sbin /usr/bin/zsh "${zsh_flag}" '
+            test "${HOMEBREW_PREFIX:-}" = "/home/linuxbrew/.linuxbrew"
+            case ":${PATH}:" in
+                *":/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:"*) ;;
+                *) exit 1 ;;
+            esac
+            case ":${FPATH-}:" in
+                *":/home/linuxbrew/.linuxbrew/share/zsh/site-functions:"*) ;;
+                *) exit 1 ;;
+            esac
+        '
+    done
     setpriv --reuid=1001 --regid=1001 --clear-groups env -i PATH=/usr/bin:/usr/sbin /bin/bash -c '
         PS1="$ "
         . /etc/profile.d/brew-bash-completion.sh
@@ -342,6 +376,7 @@ done
 
 # Rebuild and validate SELinux policy and home/greeter labels.
 grep -qx 'HOME=/home' /etc/default/useradd
+grep -qx 'SHELL=/usr/bin/zsh' /etc/default/useradd
 # Promote /usr/lib/selinux/targeted into the current overlayfs upper layer as an
 # opaque directory so all child renames (active <-> previous <-> tmp) happen purely
 # inside upper storage without overlayfs lower-layer EXDEV or ghost-dir ENOTEMPTY.
