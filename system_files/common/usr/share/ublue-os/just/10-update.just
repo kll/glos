@@ -19,10 +19,17 @@ update:
     trap 'rm -f "${upgrade_err}"' EXIT
     exec 3>&1
     set +e
-    sudo bootc upgrade 2>&1 1>&3 | tee "${upgrade_err}" >&2
+    # Hold the same flock as uupd.service / uupd-manual.service so a timer run
+    # cannot overlap with `bootc upgrade` while waiting at the sudo prompt or
+    # pulling layers (preventing composefs state symlink races).
+    sudo /usr/bin/flock --close --nonblock --conflict-exit-code 75 /run/gelatinous-update.lock \
+        bootc upgrade 2>&1 1>&3 | tee "${upgrade_err}" >&2
     upgrade_status=${PIPESTATUS[0]}
     set -e
-    if [[ "${upgrade_status}" -ne 0 ]]; then
+    if [[ "${upgrade_status}" -eq 75 ]]; then
+        echo "Another OS update is already in progress; check \`journalctl -fexu uupd.service\`." >&2
+        exit 1
+    elif [[ "${upgrade_status}" -ne 0 ]]; then
         # Work around composefs `bootc upgrade` returning non-zero when already
         # at the target fs-verity digest (projectbluefin/common#1417, #1562).
         if grep -qF "Target image has the same fs-verity digest as the existing" "${upgrade_err}"; then

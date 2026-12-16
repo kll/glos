@@ -324,6 +324,10 @@ fi
 
 uupd --version >/dev/null
 uupd config-dump >/dev/null
+test -x /usr/bin/flock
+grep -qF '/run/gelatinous-update.lock' /usr/lib/systemd/system/uupd.service
+grep -qF '/run/gelatinous-update.lock' /usr/lib/systemd/system/uupd-manual.service
+grep -qF '/run/gelatinous-update.lock' /usr/share/ublue-os/just/10-update.just
 command -v mokutil >/dev/null
 test -s /usr/share/ublue-os/etc/pki/akmods/certs/akmods-ublue.der
 ujust --list | grep -qE '(^|[[:space:]])enroll-secure-boot-key([[:space:]]|$)'
