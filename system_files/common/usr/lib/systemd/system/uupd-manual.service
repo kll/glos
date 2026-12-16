@@ -9,7 +9,7 @@ StartLimitIntervalSec=600
 Type=oneshot
 # Serialize with `uupd.service` and `ujust update` so concurrent `bootc upgrade`
 # runs cannot race on composefs state.
-ExecStart=/usr/bin/flock --close --nonblock --conflict-exit-code 75 /run/gelatinous-update.lock /usr/bin/uupd --hw-check=false --json --log-level=debug
+ExecStart=/usr/bin/flock --verbose --close --nonblock --conflict-exit-code 75 /run/gelatinous/update.lock /usr/bin/uupd --hw-check=false --json --log-level=debug
 Restart=on-failure
 RestartPreventExitStatus=75
 RestartSec=60s

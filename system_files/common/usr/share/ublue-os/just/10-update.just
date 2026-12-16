@@ -9,7 +9,12 @@ update:
     #!/usr/bin/bash
     set -euo pipefail
     for svc in uupd.service uupd-manual.service; do
-        if systemctl is-active --quiet "${svc}"; then
+        # Type=oneshot units report ActiveState=activating (SubState=start) while
+        # ExecStart is running, so `systemctl is-active` misses them. Exclude
+        # auto-restart wait states so manual updates aren't blocked during backoff.
+        active_state="$(systemctl show -P ActiveState "${svc}" 2>/dev/null || true)"
+        sub_state="$(systemctl show -P SubState "${svc}" 2>/dev/null || true)"
+        if [[ "${active_state}" == "active" || ( "${active_state}" == "activating" && "${sub_state}" == "start" ) ]]; then
             echo "updates are currently running (${svc}), use \`journalctl -fexu ${svc}\` to see logs"
             exit 1
         fi
@@ -19,15 +24,15 @@ update:
     trap 'rm -f "${upgrade_err}"' EXIT
     exec 3>&1
     set +e
-    # Hold the same flock as uupd.service / uupd-manual.service so a timer run
-    # cannot overlap with `bootc upgrade` while waiting at the sudo prompt or
-    # pulling layers (preventing composefs state symlink races).
-    sudo /usr/bin/flock --close --nonblock --conflict-exit-code 75 /run/gelatinous-update.lock \
+    # Hold the same root-only flock as uupd.service / uupd-manual.service around
+    # `bootc upgrade` so a timer run or second manual update cannot overlap with
+    # composefs state creation. (Flatpak/Brew steps below run outside this lock.)
+    sudo /usr/bin/flock --close --nonblock --conflict-exit-code 75 /run/gelatinous/update.lock \
         bootc upgrade 2>&1 1>&3 | tee "${upgrade_err}" >&2
     upgrade_status=${PIPESTATUS[0]}
     set -e
     if [[ "${upgrade_status}" -eq 75 ]]; then
-        echo "Another OS update is already in progress; check \`journalctl -fexu uupd.service\`." >&2
+        echo "Another OS update is already in progress (uupd.service, uupd-manual.service, or another ujust update)." >&2
         exit 1
     elif [[ "${upgrade_status}" -ne 0 ]]; then
         # Work around composefs `bootc upgrade` returning non-zero when already
