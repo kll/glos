@@ -324,6 +324,26 @@ fi
 
 uupd --version >/dev/null
 uupd config-dump >/dev/null
+test -x /usr/bin/flock
+grep -qx 'd /run/gelatinous 0700 root root -' /usr/lib/tmpfiles.d/gelatinous-update.conf
+grep -qE '^ExecStart=/usr/bin/flock .*--close .*--nonblock .*--conflict-exit-code 0 /run/gelatinous/update\.lock /usr/bin/uupd ' /usr/lib/systemd/system/uupd.service
+grep -qE '^ExecStart=/usr/bin/flock .*--close .*--nonblock .*--conflict-exit-code 75 /run/gelatinous/update\.lock /usr/bin/uupd ' /usr/lib/systemd/system/uupd-manual.service
+grep -qx 'RestartPreventExitStatus=75' /usr/lib/systemd/system/uupd-manual.service
+grep -qE 'sudo /usr/bin/flock --close --nonblock --conflict-exit-code 75 /run/gelatinous/update\.lock' /usr/share/ublue-os/just/10-update.just
+flock_test_file="$(mktemp)"
+/usr/bin/flock --close "${flock_test_file}" sleep 2 &
+flock_holder_pid=$!
+sleep 0.2
+set +e
+/usr/bin/flock --close --nonblock --conflict-exit-code 75 "${flock_test_file}" true
+flock_rc=$?
+set -e
+wait "${flock_holder_pid}" || true
+rm -f "${flock_test_file}"
+if [[ "${flock_rc}" -ne 75 ]]; then
+    echo "ERROR: expected flock contention exit code 75, got ${flock_rc}" >&2
+    exit 1
+fi
 command -v mokutil >/dev/null
 test -s /usr/share/ublue-os/etc/pki/akmods/certs/akmods-ublue.der
 ujust --list | grep -qE '(^|[[:space:]])enroll-secure-boot-key([[:space:]]|$)'
