@@ -309,6 +309,8 @@ grep -q '1000' /etc/profile.d/brew.sh
 grep -q '60000' /etc/profile.d/brew.sh
 grep -q '1000' /etc/profile.d/brew-bash-completion.sh
 grep -q '\-O /home/linuxbrew/.linuxbrew' /etc/profile.d/brew-bash-completion.sh
+grep -q '1000' /etc/profile.d/brew-zsh-completion.sh
+grep -q '60000' /etc/profile.d/brew-zsh-completion.sh
 grep -q -- '-ge 1000' /usr/share/fish/vendor_conf.d/ublue-brew.fish
 grep -q -- '-lt 60000' /usr/share/fish/vendor_conf.d/ublue-brew.fish
 
@@ -449,7 +451,19 @@ PY
 echo "Contract check 3/6 OK: systemd presets, initial-setup/Wi-Fi/LUKS/TPM2 plumbing, os-release branding, brew UID guards, Flathub, uupd, ujust, and base kargs verified."
 
 # 4. SELinux policy labels and /usr/{bin,lib,lib64} modes.
+test -x /usr/bin/zsh
+zsh --version >/dev/null
+test -f /etc/skel/.zshrc
+test -f /etc/profile.d/gelatinous-aliases.sh
+test -f /etc/profile.d/nano-default-editor.sh
+test -f /etc/profile.d/bash-color-prompt.sh
+env -i HOME=/nonexistent PATH=/usr/bin:/usr/sbin /usr/bin/zsh -ic 'alias ll' | grep -q 'ls -la'
+env -i HOME=/nonexistent PATH=/usr/bin:/usr/sbin /usr/bin/zsh -lc 'test "${EDITOR:-}" = "/usr/bin/nano"'
+grep -qx '/usr/bin/zsh' /etc/shells
+grep -qx '/bin/zsh' /etc/shells
 grep -qx 'HOME=/home' /etc/default/useradd
+grep -qx 'SHELL=/usr/bin/zsh' /etc/default/useradd
+test ! -e /etc/default/useradd-
 check_ctx() {
     local mode="$1" path="$2" want="$3" got
     if [[ "${mode}" == "dir" ]]; then

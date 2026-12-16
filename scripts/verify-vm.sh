@@ -587,6 +587,9 @@ echo "=== 5. Creating test user & testing COSMIC session login ==="
 ssh_vm 'useradd -m -G wheel cosmic && echo "cosmic:cosmic" | chpasswd && ls -ldZ /var/home /var/home/cosmic'
 cosmic_uid="$(ssh_vm 'id -u cosmic')"
 [[ "${cosmic_uid}" == "1000" ]] || { echo "ERROR: expected test user cosmic to have UID 1000 for Homebrew, got '${cosmic_uid}'" >&2; exit 1; }
+cosmic_shell="$(ssh_vm 'getent passwd cosmic | cut -d: -f7')"
+[[ "${cosmic_shell}" == "/usr/bin/zsh" ]] || { echo "ERROR: expected test user cosmic to have login shell /usr/bin/zsh, got '${cosmic_shell}'" >&2; exit 1; }
+ssh_vm 'test -f /var/home/cosmic/.zshrc' || { echo "ERROR: expected /var/home/cosmic/.zshrc from /etc/skel" >&2; exit 1; }
 var_home_ctx="$(ssh_vm 'ls -dZ /var/home')"
 cosmic_home_ctx="$(ssh_vm 'ls -dZ /var/home/cosmic')"
 echo "${var_home_ctx}"
@@ -719,6 +722,9 @@ ssh_vm 'sudo -i bash -lic "test -z \"\${HOMEBREW_PREFIX:-}\" && test -z \"\${BRE
 brew_ver="$(ssh_vm 'su - cosmic -c "bash -lic '\''command -v brew >/dev/null && test \"\${BREW_BASH_COMPLETION:-}\" = 1 && brew --version'\''"')"
 echo "${brew_ver}"
 grep -q '^Homebrew ' <<<"${brew_ver}" || { echo "ERROR: unexpected brew --version output: ${brew_ver}" >&2; exit 1; }
+
+zsh_brew_ver="$(ssh_vm 'su - cosmic -c "zsh -ic '\''command -v brew >/dev/null && brew --version'\''"')"
+grep -q '^Homebrew ' <<<"${zsh_brew_ver}" || { echo "ERROR: unexpected zsh -ic brew --version output: ${zsh_brew_ver}" >&2; exit 1; }
 
 ssh_vm 'test -L /home/linuxbrew/.linuxbrew/etc/bash_completion.d/brew' || {
     echo "ERROR: brew bash completion symlink was not linked by UID 1000" >&2

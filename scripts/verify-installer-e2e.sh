@@ -707,6 +707,8 @@ ssh_vm 'pgrep -au liveuser "cosmic-session|cosmic-comp|cosmic-panel|gnome-setup"
 ssh_vm '
     set -euo pipefail
     [[ "$(readlink -f /opt/google)" == "/usr/lib/opt/google" ]]
+    [[ "$(getent passwd liveuser | cut -d: -f7)" == "/usr/bin/zsh" ]]
+    test -f /var/home/liveuser/.zshrc
     /usr/bin/google-chrome-stable --version >/dev/null
     su - liveuser -c "google-chrome-stable --headless --disable-gpu --no-first-run --dump-dom about:blank 2>/dev/null" | grep -i "<html" >/dev/null
     grep -qF "\"google-chrome\"" /usr/share/cosmic/com.system76.CosmicAppList/v1/favorites
@@ -1287,6 +1289,8 @@ done
 ssh_vm '
     set -euo pipefail
     test "$(id -u cosmic)" = "1000"
+    [[ "$(getent passwd cosmic | cut -d: -f7)" == "/usr/bin/zsh" ]]
+    test -f /var/home/cosmic/.zshrc
     id -nG cosmic | grep -qw wheel
     [[ "$(timedatectl show -p Timezone --value)" == "America/Chicago" ]]
     [[ "$(ls -Zd /etc/localtime | awk "{print \$1}")" == *":locale_t:"* ]]
