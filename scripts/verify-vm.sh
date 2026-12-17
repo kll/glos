@@ -312,6 +312,7 @@ echo "SSH connected."
 echo "=== 1. Waiting for systemd boot completion ==="
 sys_state="$(ssh_vm 'systemctl is-system-running --wait 2>/dev/null || systemctl is-system-running || true')"
 echo "System state: ${sys_state}"
+ssh_vm "ujust backlight-info"
 failed_units="$(ssh_vm 'systemctl --failed --no-legend' || true)"
 if [[ -n "${failed_units}" ]]; then
     echo "ERROR: failed systemd units:" >&2

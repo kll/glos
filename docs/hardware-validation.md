@@ -149,3 +149,13 @@ firmware entries, PCR values, TPM metadata and unredacted logs.
   podman info --format "rootless={{.Host.Security.Rootless}}"
 } | tee gelatinous-hw-report.txt
 ```
+
+## Backlight controls
+
+Run `ujust backlight-info` as the desktop user. On each kernel family with SELinux
+enforcing, check cold boot, post-login USB reconnect, and suspend/resume. For the
+05ac:9226 Cinema Display, connect USB as well as video. Verify appledisplay binds
+before login, compare COSMIC with actual_brightness, move the slider and restore it.
+Check that camera and audio still work. Check the journal for denials and failed
+units. A system without the display should complete the oneshot without loading
+the driver. Mask gelatinous-apple-cinema-bind.service to opt out.

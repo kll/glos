@@ -1,0 +1,19 @@
+[Unit]
+Description=Attach Apple LED Cinema Display backlight
+After=systemd-udev-trigger.service systemd-modules-load.service
+Before=display-manager.service cosmic-greeter.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gelatinous-apple-cinema-bind
+TimeoutStartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictNamespaces=yes
+CapabilityBoundingSet=CAP_SYS_MODULE
+
+[Install]
+WantedBy=multi-user.target

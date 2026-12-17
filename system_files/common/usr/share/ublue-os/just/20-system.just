@@ -93,3 +93,22 @@ enroll-secure-boot-key:
     sudo mokutil --import "${CERT}"
     echo ""
     echo 'MOK enrollment queued. On next reboot, select "Enroll MOK" -> "Continue" -> "Yes", enter the password you just set, then select "Reboot".'
+
+# Show detected backlights and driver state without changing brightness
+backlight-info:
+    #!/usr/bin/bash
+    shopt -s nullglob
+    echo "Display backlights"
+    for dev in /sys/bus/usb/devices/*; do
+        [[ -r $dev/idVendor && $(<"$dev/idVendor") == 05ac && $(<"$dev/idProduct") == 9226 ]] || continue
+        for iface in "$dev":*.0; do
+            driver=$(readlink "$iface/driver")
+            echo "Apple Cinema 05ac:9226 driver ${driver##*/}"
+        done
+    done
+    for b in /sys/class/backlight/*; do
+        echo "${b##*/} $(cat "$b/actual_brightness")/$(cat "$b/max_brightness")"
+    done
+    modinfo appledisplay >/dev/null || echo "Missing appledisplay"
+    systemctl show gelatinous-apple-cinema-bind.service -p Result -p LoadState
+    exit 0
