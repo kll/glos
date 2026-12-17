@@ -1,0 +1,4 @@
+# Wait for driver selection so a hotplug cannot race usbhid.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTRS{idVendor}=="05ac", ATTRS{idProduct}=="9226", ATTR{bInterfaceNumber}=="00", ATTR{bInterfaceClass}=="03", TAG+="systemd", ENV{GLOS_CINEMA}="1"
+ENV{GLOS_CINEMA}=="1", ACTION=="add", DRIVER=="", ENV{SYSTEMD_READY}="0"
+ENV{GLOS_CINEMA}=="1", ACTION=="add|bind", DRIVER=="usbhid", ENV{SYSTEMD_READY}="1", ENV{SYSTEMD_WANTS}+="gelatinous-apple-cinema-bind.service"

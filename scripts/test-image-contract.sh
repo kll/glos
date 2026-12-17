@@ -250,6 +250,7 @@ required_enabled=(
     accounts-daemon.service
     power-profiles-daemon.service
     upower.service
+    gelatinous-apple-cinema-bind.service
     bluetooth.service
     ModemManager.service
     systemd-resolved.service
@@ -685,6 +686,11 @@ initramfs="/usr/lib/modules/${kver}/initramfs.img"
 
 test -f "${vmlinuz}"
 test -f "${kconfig}"
+grep -Eq "^CONFIG_USB_APPLEDISPLAY=[ym]$" "$kconfig"
+modinfo -k "$kver" appledisplay >/dev/null
+test -x /usr/libexec/gelatinous-apple-cinema-bind
+test -s /usr/lib/udev/rules.d/90-gelatinous-apple-cinema.rules
+ujust --list | grep -w backlight-info
 test -f "${initramfs}"
 
 modules="$(lsinitrd -m "${initramfs}")"

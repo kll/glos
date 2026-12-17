@@ -1,0 +1,25 @@
+#!/usr/bin/bash
+set -euo pipefail
+cd /sys/bus/usb
+matches() {
+    [[ $(cat "$1" 2>/dev/null) == "$2" ]]
+}
+for iface in devices/*:*.0; do
+    dev=${iface%:*}
+    matches "$dev/idVendor" 05ac && matches "$dev/idProduct" 9226 || continue
+    matches "$iface/bInterfaceNumber" 00 && matches "$iface/bInterfaceClass" 03 || continue
+    [[ "$iface/driver" -ef drivers/appledisplay ]] && continue
+    /usr/sbin/modprobe appledisplay
+    id=${iface##*/}
+    if [[ "$iface/driver" -ef drivers/usbhid ]]; then
+        echo "$id" > drivers/usbhid/unbind || { [[ ! -d $iface ]] && continue; exit 1; }
+    fi
+    [[ -d $iface && ! -L $iface/driver ]] || continue
+    if ! echo "$id" > drivers/appledisplay/bind; then
+        [[ ! -d $iface || "$iface/driver" -ef drivers/appledisplay ]] && continue
+        # Leave the interface usable if the display rejected the driver.
+        echo "$id" > drivers/usbhid/bind || true
+        exit 1
+    fi
+done
+exit 0
