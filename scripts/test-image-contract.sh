@@ -695,7 +695,6 @@ test -x /usr/bin/python3
 test -x /usr/libexec/gelatinous-via-backlight
 test -s /usr/lib/udev/rules.d/90-gelatinous-via-backlight.rules
 grep -qx uleds /usr/lib/modules-load.d/gelatinous-via.conf
-systemd-analyze verify gelatinous-apple-cinema-bind.service gelatinous-via-backlight@hidraw0.service
 test -x /usr/libexec/gelatinous-apple-cinema-bind
 test -s /usr/lib/udev/rules.d/90-gelatinous-apple-cinema.rules
 ujust --list | grep -w backlight-info
@@ -1051,6 +1050,8 @@ if compgen -G '/var/log/dnf5.log*' >/dev/null || compgen -G '/usr/lib/sysimage/l
 fi
 
 bootc container lint --fatal-warnings
+# Unit verification creates /run/systemd state in this disposable container.
+systemd-analyze verify gelatinous-apple-cinema-bind.service gelatinous-via-backlight@hidraw0.service
 echo "Contract check 6/6 OK: repo/pubkey hygiene, /boot & /etc/machine-id cleanup, and bootc lint passed."
 EOF
 
