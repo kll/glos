@@ -202,7 +202,7 @@ OCI image:
   (`connection.mdns=1`) handle resolve-only `.local` lookups alongside
   `10-gelatinous-hostname.conf` (`hostname-mode=none`), `DEFAULT_HOSTNAME="gelatinous"`,
   and `firewalld`'s default `mdns` rule.
-- **Common plumbing:** `glibc-all-langpacks`, explicit hardware firmware
+- **Common plumbing:** `glibc-all-langpacks`, `cracklib-dicts`, explicit hardware firmware
   (`linux-firmware` plus its 13 split Recommends, Intel Wi-Fi/SOF/VSC/ALSA,
   libertas, and `microcode_ctl` since `install_weak_deps=False` omits weak
   deps), `btrfs-progs`, PipeWire + WirePlumber, NetworkManager, BlueZ, UPower,
@@ -213,7 +213,8 @@ OCI image:
   `bolt`, `switcheroo-control`, `thermald`, `iio-sensor-proxy`, `colord`),
   GTK4/libadwaita, Qt5/Qt6 Wayland, GStreamer codecs, core/emoji/CJK fonts,
   GVFS (MTP/AFC/gphoto2/SMB/NFS), UDisks + `libblockdev-btrfs`, Podman +
-  Distrobox, Homebrew, `ujust`, `uupd`.
+  Distrobox + `systemd-container` (`machinectl`/`systemd-nspawn`), Homebrew,
+  `ujust`, `uupd`.
 
 ### Image hierarchy
 
