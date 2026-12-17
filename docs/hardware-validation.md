@@ -159,3 +159,20 @@ before login, compare COSMIC with actual_brightness, move the slider and restore
 Check that camera and audio still work. Check the journal for denials and failed
 units. A system without the display should complete the oneshot without loading
 the driver. Mask gelatinous-apple-cinema-bind.service to opt out.
+
+For VIA, use a wired keyboard with protocol 12 or 13 and an unnumbered 32-byte
+QMK raw HID interface. The bridge prefers RGB matrix (3), LED matrix (5),
+backlight (1), then RGBLight (2). Override this by putting a single channel
+number, `auto` or `off` in `/etc/gelatinous/via-backlight.d/1480-6461.conf`
+(replace with lowercase vendor-product IDs). Reconnect to apply. Mask
+`gelatinous-via-backlight@.service` to opt out globally. Avoid simultaneous
+VIA editor use. The bridge writes volatile brightness only. Firmware shortcuts
+may leave the reported value stale.
+
+Test the RK61 slider with other keyboard lights absent, then with a second
+keyboard or a laptop backlight. Compare UPower enumeration, individual LED
+values and which lights the COSMIC slider changes. Separate sliders are not
+guaranteed. Verify that unplugging one keyboard removes only its LED, that
+unrelated USB devices do not leave workers running, and that replug after login
+works without an applet restart. Verify display and keyboard with and without
+USB present at boot. Check suspend/resume, upgrade and rollback on each flavor.

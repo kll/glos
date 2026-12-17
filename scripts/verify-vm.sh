@@ -313,6 +313,8 @@ echo "=== 1. Waiting for systemd boot completion ==="
 sys_state="$(ssh_vm 'systemctl is-system-running --wait 2>/dev/null || systemctl is-system-running || true')"
 echo "System state: ${sys_state}"
 ssh_vm "ujust backlight-info"
+ssh_vm "echo $(base64 -w0 "$REPO_ROOT/tests/backlight/vm_leds.py") | base64 -d | python3 -"
+ssh_vm 'test -z "$(systemctl list-units --state=running --no-legend "gelatinous-via-backlight@*.service")"'
 failed_units="$(ssh_vm 'systemctl --failed --no-legend' || true)"
 if [[ -n "${failed_units}" ]]; then
     echo "ERROR: failed systemd units:" >&2

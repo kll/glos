@@ -688,6 +688,14 @@ test -f "${vmlinuz}"
 test -f "${kconfig}"
 grep -Eq "^CONFIG_USB_APPLEDISPLAY=[ym]$" "$kconfig"
 modinfo -k "$kver" appledisplay >/dev/null
+grep -Eq "^CONFIG_LEDS_USER=[ym]$" "$kconfig"
+grep -qx CONFIG_HIDRAW=y "$kconfig"
+modinfo -k "$kver" uleds >/dev/null
+test -x /usr/bin/python3
+test -x /usr/libexec/gelatinous-via-backlight
+test -s /usr/lib/udev/rules.d/90-gelatinous-via-backlight.rules
+grep -qx uleds /usr/lib/modules-load.d/gelatinous-via.conf
+systemd-analyze verify gelatinous-apple-cinema-bind.service gelatinous-via-backlight@hidraw0.service
 test -x /usr/libexec/gelatinous-apple-cinema-bind
 test -s /usr/lib/udev/rules.d/90-gelatinous-apple-cinema.rules
 ujust --list | grep -w backlight-info
