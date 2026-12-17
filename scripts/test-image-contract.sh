@@ -200,12 +200,32 @@ for core in ("systemd", "glibc", "podman", "bootc"):
 
 siblings = [
     ("NetworkManager-wifi", "NetworkManager"),
+    ("NetworkManager-tui", "NetworkManager"),
     ("systemd-container", "systemd"),
     ("ncurses", "ncurses-libs"),
+    ("ncurses-compat-libs", "ncurses-libs"),
     ("openssl", "openssl-libs"),
     ("attr", "libattr"),
     ("cracklib-dicts", "cracklib"),
     ("avahi-tools", "avahi"),
+    ("libatomic", "libgcc"),
+    ("libquadmath", "libgcc"),
+    ("libitm", "libgcc"),
+    ("gcc", "libgcc"),
+    ("gcc-c++", "libgcc"),
+    ("libxcrypt-compat", "libxcrypt"),
+    ("libnsl", "glibc"),
+    ("glibc-devel", "glibc"),
+    ("elfutils-libs", "elfutils-libelf"),
+    ("python-unversioned-command", "python3"),
+    ("crypto-policies-scripts", "crypto-policies"),
+    ("sqlite", "sqlite-libs"),
+    ("gdbm", "gdbm-libs"),
+    ("cups-ipptool", "cups"),
+    ("gnupg2-scdaemon", "gnupg2"),
+    ("p11-kit-server", "p11-kit"),
+    ("lvm2", "lvm2-libs"),
+    ("device-mapper-event", "device-mapper"),
 ]
 for sub, parent in siblings:
     sub_evrs = subprocess.check_output(
@@ -239,13 +259,19 @@ required_enabled=(
     cups.socket
     cups.path
     cups-browsed.service
+    pcscd.socket
     fwupd-refresh.timer
     switcheroo-control.service
     thermald.service
+    uresourced.service
     systemd-oomd.service
     firewalld.service
     brew-setup.service
     uupd.timer
+    lvm2-monitor.service
+    lvm2-lvmpolld.socket
+    dm-event.socket
+    logrotate.timer
     machines.target
     systemd-mountfsd.socket
     systemd-nsresourced.socket
@@ -307,6 +333,7 @@ required_user_links=(
     pipewire.service.wants/wireplumber.service
     graphical-session-pre.target.wants/xdg-user-dirs.service
     default.target.wants/oo7-daemon.service
+    sockets.target.wants/p11-kit-server.socket
     sockets.target.wants/dbus.socket
     dbus.service
 )
@@ -436,6 +463,69 @@ mtr_packet="$(command -v mtr-packet)"
 getcap "${mtr_packet}" | grep -q 'cap_net_raw'
 compgen -G '/usr/share/cracklib/pw_dict.pwd*' >/dev/null
 printf '%s\n' 'Gelatinous-Test-Passw0rd!' | pwscore >/dev/null
+test -f /usr/lib/tmpfiles.d/gelatinous-logrotate.conf
+test -f /etc/mime.types
+compgen -G '/usr/lib64/sane/libsane-*.so*' >/dev/null
+test -f /usr/lib64/spa-0.2/libcamera/libspa-libcamera.so
+test -f /usr/lib64/libcamera/ipa/ipa_soft_simple.so
+getent passwd pcscd >/dev/null
+ldconfig_cache_64="$(ldconfig -p)"
+for lib in \
+    libatomic.so.1 \
+    libcrypt.so.1 \
+    libnsl.so.1 \
+    libquadmath.so.0 \
+    libitm.so.1 \
+    libGLESv2.so.2 \
+    libaio.so.1 \
+    liburing.so.2 \
+    libnuma.so.1 \
+    libdw.so.1 \
+    libXss.so.1 \
+    libtinfo.so.5 \
+    libGLU.so.1; do
+    test -e "/usr/lib64/${lib}" || { echo "ERROR: missing runtime library /usr/lib64/${lib}" >&2; exit 1; }
+    grep -qF "${lib}" <<<"${ldconfig_cache_64}" || {
+        echo "ERROR: ${lib} missing from ldconfig cache" >&2
+        exit 1
+    }
+done
+python --version >/dev/null
+g++ --version >/dev/null
+make --version >/dev/null
+ld --version >/dev/null
+patch --version >/dev/null
+buildah --version >/dev/null
+jq --version >/dev/null
+sqlite3 --version >/dev/null
+man --version >/dev/null
+opensc-tool -i >/dev/null
+command -v pkcs11-tool >/dev/null
+playerctl --version >/dev/null
+update-crypto-policies --show >/dev/null
+command -v nmtui >/dev/null
+command -v lvm >/dev/null
+lvm help >/dev/null
+
+dev_tmp="$(mktemp -d)"
+cat > "${dev_tmp}/atomic_test.c" <<'C'
+#include <stdatomic.h>
+int main(void) {
+    _Atomic __int128 x = 0;
+    return (int)atomic_fetch_add(&x, 1);
+}
+C
+gcc -O2 "${dev_tmp}/atomic_test.c" -Wl,--no-as-needed -latomic -o "${dev_tmp}/atomic_test"
+ldd_atomic="$(ldd "${dev_tmp}/atomic_test")"
+grep -qF 'libatomic.so.1' <<<"${ldd_atomic}" || {
+    echo "ERROR: atomic_test did not resolve libatomic.so.1:" >&2
+    echo "${ldd_atomic}" >&2
+    exit 1
+}
+"${dev_tmp}/atomic_test"
+python3 -m venv "${dev_tmp}/venv"
+"${dev_tmp}/venv/bin/pip" --version >/dev/null
+rm -rf "${dev_tmp}"
 for f in \
     /usr/libexec/oo7-daemon \
     /usr/libexec/oo7-daemon-login \
@@ -540,6 +630,7 @@ check_ctx dir /var/home/linuxbrew user_home_dir_t
 check_ctx any /usr/bin/greetd xdm_exec_t
 check_ctx any /var/lib/cosmic-greeter xdm_var_lib_t
 check_ctx dir /var/lib/machines systemd_machined_var_lib_t
+check_ctx dir /var/lib/logrotate logrotate_var_lib_t
 # Drain the full list. With pipefail, grep -q can give semodule SIGPIPE (141).
 semodule -lfull | grep -E '^300[[:space:]]+gelatinous-hummingbird-fixes[[:space:]]+cil([[:space:]]|$)' >/dev/null
 
@@ -603,6 +694,10 @@ for mod in btrfs ostree bootc virtiofs crypt systemd-cryptsetup tpm2-tss plymout
         exit 1
     fi
 done
+if grep -qxE 'lvm|lvmmerge|lvmthinpool-monitor' <<<"${modules}"; then
+    echo "ERROR: ${initramfs} unexpectedly includes LVM dracut module(s)" >&2
+    exit 1
+fi
 
 listing="$(lsinitrd "${initramfs}")"
 for pat in '(^| )usr/lib64/cryptsetup/libcryptsetup-token-systemd-tpm2\.so$' '(^| )usr/lib64/libtss2-esys\.so'; do
@@ -893,7 +988,7 @@ PY
             echo "ERROR: missing NVIDIA GSP firmware under /usr/lib/firmware/nvidia/${nv_ver}" >&2
             exit 1
         }
-        rpm -V libglvnd libglvnd-egl libglvnd-glx mesa-libGL
+        rpm -V libglvnd libglvnd-egl libglvnd-glx libglvnd-gles mesa-libGL
         test ! -e /usr/lib/libGL.so.1
         if grep -qE '=> /lib/libGL[.]so' <<<"${ldconfig_cache}"; then
             echo "ERROR: unexpected /lib/libGL.so* entry in ldconfig cache" >&2

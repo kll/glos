@@ -21,6 +21,10 @@ for mod in btrfs ostree bootc virtiofs crypt systemd-cryptsetup tpm2-tss plymout
         exit 1
     fi
 done
+if grep -qxE 'lvm|lvmmerge|lvmthinpool-monitor' <<<"${modules}"; then
+    echo "ERROR: ${initramfs} unexpectedly includes LVM dracut module(s)" >&2
+    exit 1
+fi
 
 listing="$(lsinitrd "${initramfs}")"
 for pat in '(^| )usr/lib64/cryptsetup/libcryptsetup-token-systemd-tpm2\.so$' '(^| )usr/lib64/libtss2-esys\.so'; do

@@ -238,7 +238,7 @@ for mod in nvidia nvidia-modeset nvidia-drm nvidia-uvm; do
     modinfo -k "${ogc_release}" "${mod}" >/dev/null
 done
 
-rpm -V libglvnd libglvnd-egl libglvnd-glx mesa-libGL
+rpm -V libglvnd libglvnd-egl libglvnd-glx libglvnd-gles mesa-libGL
 
 for req_file in \
     /usr/bin/nvidia-smi \

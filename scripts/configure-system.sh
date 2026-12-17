@@ -49,13 +49,19 @@ required_enabled=(
     cups.socket
     cups.path
     cups-browsed.service
+    pcscd.socket
     fwupd-refresh.timer
     switcheroo-control.service
     thermald.service
+    uresourced.service
     systemd-oomd.service
     firewalld.service
     brew-setup.service
     uupd.timer
+    lvm2-monitor.service
+    lvm2-lvmpolld.socket
+    dm-event.socket
+    logrotate.timer
     machines.target
     systemd-mountfsd.socket
     systemd-nsresourced.socket
@@ -114,6 +120,7 @@ if [[ "${initial_setup_uid}" -ge 1000 ]]; then
     exit 1
 fi
 id -nG cosmic-initial-setup | grep -qw video
+getent passwd pcscd >/dev/null
 rpm -V cosmic-greeter
 test ! -e /etc/greetd/cosmic-greeter-runtime.toml
 
@@ -136,7 +143,25 @@ grep -qx 'x-scheme-handler/https=google-chrome\.desktop' /etc/xdg/cosmic-mimeapp
 grep -qx 'x-scheme-handler/https=google-chrome\.desktop' /etc/xdg/mimeapps.list
 test -f /usr/lib/systemd/zram-generator.conf
 test -f /usr/lib/tmpfiles.d/gelatinous-gssproxy.conf
+test -f /usr/lib/tmpfiles.d/gelatinous-logrotate.conf
+test -f /etc/mime.types
 test -f /usr/share/selinux/packages/gelatinous-hummingbird-fixes.cil
+for lib in \
+    libatomic.so.1 \
+    libcrypt.so.1 \
+    libnsl.so.1 \
+    libquadmath.so.0 \
+    libitm.so.1 \
+    libGLESv2.so.2 \
+    libaio.so.1 \
+    liburing.so.2 \
+    libnuma.so.1 \
+    libdw.so.1 \
+    libXss.so.1 \
+    libtinfo.so.5 \
+    libGLU.so.1; do
+    test -e "/usr/lib64/${lib}" || { echo "ERROR: missing runtime library /usr/lib64/${lib}" >&2; exit 1; }
+done
 command -v hostname >/dev/null
 zenity --version >/dev/null
 ping -V >/dev/null
@@ -145,6 +170,22 @@ tput -V >/dev/null
 openssl version >/dev/null
 test -x /usr/bin/time && /usr/bin/time --version >/dev/null
 printf '%s\n' 'Gelatinous-Test-Passw0rd!' | pwscore >/dev/null
+python --version >/dev/null
+gcc --version >/dev/null
+g++ --version >/dev/null
+make --version >/dev/null
+ld --version >/dev/null
+patch --version >/dev/null
+jq --version >/dev/null
+sqlite3 --version >/dev/null
+buildah --version >/dev/null
+man --version >/dev/null
+lvm help >/dev/null
+opensc-tool -i >/dev/null
+command -v pkcs11-tool >/dev/null
+playerctl --version >/dev/null
+update-crypto-policies --show >/dev/null
+command -v nmtui >/dev/null
 
 # Verify oo7 Secret Service, XDG Secret portal, PAM login helper, and CLI.
 for f in \
@@ -341,6 +382,7 @@ required_user_links=(
     pipewire.service.wants/wireplumber.service
     graphical-session-pre.target.wants/xdg-user-dirs.service
     default.target.wants/oo7-daemon.service
+    sockets.target.wants/p11-kit-server.socket
     sockets.target.wants/dbus.socket
     dbus.service
 )
