@@ -1,6 +1,6 @@
 #!/usr/bin/bash
-# Upgrade temporary Ventoy PCR-0 TPM2 LUKS2 unlock to bare-metal PCR 7 on first
-# installed boot (Ventoy's MOK alters PCR 7 during live boot).
+# Upgrade temporary live-install PCR-0 TPM2 LUKS2 unlock to bare-metal PCR 7 on
+# first installed boot (Ventoy or MOK-signed live ISO GRUB alters live PCR 7).
 set -euo pipefail
 
 has_karg() {
@@ -60,7 +60,7 @@ if [[ "${secure_boot}" != "1" ]]; then
     msg="ERROR: gelatinous-tpm2-reenroll: UEFI Secure Boot is disabled; refusing to seal ${luks_dev} to PCR 7 alone (which provides no boot-integrity protection when Secure Boot is off).
 Re-enable UEFI Secure Boot and run:
   sudo systemctl start gelatinous-tpm2-reenroll.service
-Or remove the temporary Ventoy PCR 0 TPM2 slot and enter a passphrase/recovery key at boot:
+Or remove the temporary live-install PCR 0 TPM2 slot and enter a passphrase/recovery key at boot:
   sudo systemd-cryptenroll --wipe-slot=tpm2 ${luks_dev} && sudo rm -f /etc/gelatinous/tpm2-reenroll-pcr7"
     printf '%s\n' "${msg}" >&2
     printf '%s\n' "${msg}" | write_motd
@@ -78,7 +78,7 @@ PY
 
 if [[ "${has_pcr7}" != "1" ]]; then
     if ! systemd-cryptenroll --unlock-tpm2-device=auto --tpm2-device=auto --tpm2-pcrs=7 "${luks_dev}"; then
-        msg="ERROR: gelatinous-tpm2-reenroll: failed to enroll bare-metal PCR 7 TPM2 unlock on ${luks_dev} (temporary Ventoy PCR 0 token remains active).
+        msg="ERROR: gelatinous-tpm2-reenroll: failed to enroll bare-metal PCR 7 TPM2 unlock on ${luks_dev} (temporary live-install PCR 0 token remains active).
 If first boot fell back to your recovery key, enroll PCR 7 manually (enter your recovery key when prompted):
   sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 ${luks_dev}
 Then inspect slots with 'sudo cryptsetup luksDump ${luks_dev}', wipe the old PCR 0 slot:

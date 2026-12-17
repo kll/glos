@@ -42,16 +42,27 @@ def sign_module(src, dest, key, cert, tmp):
         data=signature)
 
 
-def sign_kernel(src, dest, key, cert, tmp):
-    unsigned = tmp / "vmlinuz"
+def pe_sig_dir(path):
+    pe = path.read_bytes()
+    offset = struct.unpack_from("<I", pe, 60)[0]
+    return pe, struct.unpack_from("<II", pe, offset + 24 + 144)
+
+
+def sign_pe(src, dest, key, cert, tmp):
+    unsigned = tmp / f"unsigned-{src.name}"
     shutil.copyfile(src, unsigned)
-    run("sbattach", "--remove", unsigned)
+    # Strip every upstream Authenticode signature (Fedora dual-signs GRUB).
+    for _ in range(8):
+        _, (start, size) = pe_sig_dir(unsigned)
+        if not start and not size:
+            break
+        run("sbattach", "--remove", unsigned)
+    else:
+        raise ValueError(f"Too many PE signatures on {src.name}")
     run("sbsign", "--key", key, "--cert", cert, "--output", dest, unsigned)
     run("sbverify", "--cert", cert, dest)
     # Appending a second authority could leave shim using the upstream signer.
-    pe = dest.read_bytes()
-    offset = struct.unpack_from("<I", pe, 60)[0]
-    start, size = struct.unpack_from("<II", pe, offset + 24 + 144)
+    pe, (start, size) = pe_sig_dir(dest)
     length = struct.unpack_from("<I", pe, start)[0]
     if not start or not length or size != (length + 7) & ~7:
         raise ValueError("Expected exactly one PE signature")
@@ -83,13 +94,14 @@ def main(src, out):
         if run("openssl", "x509", "-in", cert, "-pubkey", "-noout") != run("openssl", "pkey", "-in", key, "-pubout"):
             sys.exit("Signing key does not match certificate")
         run("openssl", "x509", "-in", cert, "-outform", "DER", "-out", out / "gelatinous.der")
-        if {p.name for p in src.iterdir()} != {"work", "gaming", *MODULES}:
+        expected = ["work", "gaming", "grubx64.efi", *MODULES]
+        if {p.name for p in src.iterdir()} != set(expected):
             sys.exit("Unexpected Secure Boot payload set")
-        for name in ["work", "gaming", *MODULES]:
+        for name in expected:
             source = src / name
             if not source.is_file() or source.is_symlink():
                 sys.exit("Invalid signing input")
-            (sign_module if name in MODULES else sign_kernel)(source, out / name, key, cert, tmp)
+            (sign_module if name in MODULES else sign_pe)(source, out / name, key, cert, tmp)
             (out / (name + ".sha256")).write_text(hashlib.sha256(source.read_bytes()).hexdigest()+"\n")
 
 

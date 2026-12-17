@@ -137,7 +137,14 @@ def iso_label(flavor: str) -> str:
     return ISO_LABELS[flavor]
 
 
-def iso_grub_cfg(live_entry_text: str, label: str, timeout: int = 5) -> str:
+def iso_grub_cfg(
+    live_entry_text: str,
+    label: str,
+    timeout: int = 5,
+    *,
+    mok_menu: bool = False,
+    pcr7_reenroll: bool = False,
+) -> str:
     """Generate grub.cfg for the UEFI El Torito / Ventoy / hybrid USB ISO."""
     options = None
     for line in live_entry_text.splitlines():
@@ -148,11 +155,17 @@ def iso_grub_cfg(live_entry_text: str, label: str, timeout: int = 5) -> str:
     if not options:
         raise ValueError("live BLS entry has no options line")
 
-    args = [a for a in options.split() if not a.startswith("gelatinous.live.iso=")]
+    args = [
+        a
+        for a in options.split()
+        if not a.startswith("gelatinous.live.iso=") and a != "gelatinous.live.pcr7-reenroll"
+    ]
     args.append(f"gelatinous.live.iso={label}")
+    if pcr7_reenroll:
+        args.append("gelatinous.live.pcr7-reenroll")
     cmdline = " ".join(args)
 
-    return "\n".join([
+    lines = [
         'set default="0"',
         f"set timeout={int(timeout)}",
         "",
@@ -183,8 +196,43 @@ def iso_grub_cfg(live_entry_text: str, label: str, timeout: int = 5) -> str:
         f"    linux /images/pxeboot/vmlinuz {cmdline} nomodeset",
         "    initrd /images/pxeboot/initrd.img",
         "}",
-        "",
-    ])
+    ]
+    if mok_menu:
+        lines.extend([
+            "",
+            "menuentry 'Enroll Gelatinous Secure Boot key (MOK)' {",
+            '    set mok_efi=""',
+            '    if [ -n "$ventoy_version" ]; then',
+            '        set vtoyefi=""',
+            "        search --no-floppy --set=vtoyefi -l 'VTOYEFI'",
+            '        if [ -n "$vtoyefi" -a -e "($vtoyefi)/EFI/BOOT/MokManager.efi" ]; then',
+            '            set mok_efi="($vtoyefi)/EFI/BOOT/MokManager.efi"',
+            '        elif [ -n "$vtoyefi" -a -e "($vtoyefi)/EFI/BOOT/mmx64.efi" ]; then',
+            '            set mok_efi="($vtoyefi)/EFI/BOOT/mmx64.efi"',
+            "        fi",
+            "    fi",
+            '    if [ -z "$mok_efi" -a -n "$cmdpath" -a -e "$cmdpath/mmx64.efi" ]; then',
+            '        set mok_efi="$cmdpath/mmx64.efi"',
+            "    fi",
+            '    if [ -z "$mok_efi" ]; then',
+            '        set mokdev=""',
+            "        search --no-floppy --set=mokdev -l 'GLOS-EFI'",
+            '        if [ -n "$mokdev" -a -e "($mokdev)/EFI/BOOT/mmx64.efi" ]; then',
+            '            set mok_efi="($mokdev)/EFI/BOOT/mmx64.efi"',
+            "        elif [ -e /EFI/BOOT/mmx64.efi ]; then",
+            "            set mok_efi=/EFI/BOOT/mmx64.efi",
+            "        fi",
+            "    fi",
+            '    if [ -n "$mok_efi" ]; then',
+            '        chainloader "$mok_efi"',
+            "    else",
+            '        echo "ERROR: MokManager (mmx64.efi) not found."',
+            "        sleep 5",
+            "    fi",
+            "}",
+        ])
+    lines.append("")
+    return "\n".join(lines)
 
 
 def main(argv: list[str]) -> int:
@@ -197,10 +245,29 @@ def main(argv: list[str]) -> int:
     if len(argv) == 3 and argv[1] == "iso-label":
         print(iso_label(argv[2]))
         return 0
-    if len(argv) in (4, 5) and argv[1] == "iso-grub-cfg":
-        timeout = int(argv[4]) if len(argv) == 5 else 5
+    if len(argv) >= 4 and argv[1] == "iso-grub-cfg":
+        pos = []
+        mok_menu = False
+        pcr7_reenroll = False
+        for arg in argv[2:]:
+            if arg == "--mok-menu":
+                mok_menu = True
+            elif arg == "--pcr7-reenroll":
+                pcr7_reenroll = True
+            else:
+                pos.append(arg)
+        if len(pos) not in (2, 3):
+            print(__doc__, file=sys.stderr)
+            return 2
+        timeout = int(pos[2]) if len(pos) == 3 else 5
         sys.stdout.write(
-            iso_grub_cfg(Path(argv[2]).read_text(encoding="utf-8"), argv[3], timeout=timeout)
+            iso_grub_cfg(
+                Path(pos[0]).read_text(encoding="utf-8"),
+                pos[1],
+                timeout=timeout,
+                mok_menu=mok_menu,
+                pcr7_reenroll=pcr7_reenroll,
+            )
         )
         return 0
     if len(argv) >= 4 and argv[1] == "live-entry":

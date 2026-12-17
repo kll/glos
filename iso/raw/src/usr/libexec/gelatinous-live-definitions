@@ -9,6 +9,14 @@ out=/run/gelatinous-live/repart.d
 out_plain=/run/gelatinous-live/repart-unencrypted.d
 bios_type=21686148-6449-6e6f-744e-656564454649
 
+has_karg() {
+    local target="$1" arg
+    for arg in "${cmdline[@]}"; do
+        [[ "${arg}" == "${target}" ]] && return 0
+    done
+    return 1
+}
+
 root_uuid=""
 read -r -a cmdline </proc/cmdline
 for arg in "${cmdline[@]}"; do
@@ -48,11 +56,12 @@ elif [[ "${tpm2_present}" == 1 ]]; then
     echo "UEFI Secure Boot is disabled: skipping PCR 7 TPM2 auto-unlock enrollment (using passphrase + recovery key)"
 fi
 tpm2_pcrs=7
-if [[ "${tpm2}" == 1 && -f /run/gelatinous-live/ventoy ]]; then
-    # Ventoy's MOK alters live PCR 7; seal temporarily to PCR 0 and re-enroll
+if [[ "${tpm2}" == 1 ]] && { [[ -f /run/gelatinous-live/ventoy ]] || has_karg gelatinous.live.pcr7-reenroll; }; then
+    # Ventoy's MOK or a MOK-signed live ISO GRUB alters live PCR 7 relative to
+    # the installed Fedora-signed GRUB; seal temporarily to PCR 0 and re-enroll
     # bare-metal PCR 7 on first installed boot via gelatinous-tpm2-reenroll.service.
     tpm2_pcrs=0
-    echo "Ventoy live boot detected: using temporary TPM2PCRs=0 (first installed boot will re-enroll PCR 7)"
+    echo "Live PCR 7 differs from installed boot: using temporary TPM2PCRs=0 (first installed boot will re-enroll PCR 7)"
 fi
 
 rm -rf "${out}" "${out_plain}"

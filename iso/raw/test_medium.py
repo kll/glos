@@ -134,6 +134,25 @@ class MediumTests(unittest.TestCase):
             cfg,
         )
         self.assertIn("gelatinous.live.iso=GELATINOUS_WORK nomodeset", cfg)
+        self.assertNotIn("gelatinous.live.pcr7-reenroll", cfg)
+        self.assertNotIn("Enroll Gelatinous Secure Boot key (MOK)", cfg)
+
+        mok_cfg = medium.iso_grub_cfg(
+            entry, "GELATINOUS_WORK", timeout=5, mok_menu=True, pcr7_reenroll=True
+        )
+        self.assertIn(
+            "gelatinous.live.iso=GELATINOUS_WORK gelatinous.live.pcr7-reenroll",
+            mok_cfg,
+        )
+        self.assertIn(
+            "gelatinous.live.iso=GELATINOUS_WORK gelatinous.live.pcr7-reenroll nomodeset",
+            mok_cfg,
+        )
+        self.assertIn("menuentry 'Enroll Gelatinous Secure Boot key (MOK)'", mok_cfg)
+        self.assertIn("search --no-floppy --set=mokdev -l 'GLOS-EFI'", mok_cfg)
+        self.assertIn("search --no-floppy --set=vtoyefi -l 'VTOYEFI'", mok_cfg)
+        self.assertIn('chainloader "$mok_efi"', mok_cfg)
+
         with self.assertRaises(ValueError):
             medium.iso_grub_cfg("title MissingOptions\n", "GELATINOUS_WORK")
 
@@ -148,6 +167,30 @@ class MediumTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0)
             self.assertEqual(p.stat().st_size, 1024)
+
+            entry = Path(tmp) / "entry.conf"
+            entry.write_text(
+                "title Gelatinous OS Live\noptions root=UUID=abcd ro gelatinous.live\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(HERE / "medium.py"),
+                    "iso-grub-cfg",
+                    str(entry),
+                    "GELATINOUS_WORK",
+                    "3",
+                    "--mok-menu",
+                    "--pcr7-reenroll",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("set timeout=3", res.stdout)
+            self.assertIn("gelatinous.live.pcr7-reenroll", res.stdout)
+            self.assertIn("Enroll Gelatinous Secure Boot key (MOK)", res.stdout)
 
 
 if __name__ == "__main__":

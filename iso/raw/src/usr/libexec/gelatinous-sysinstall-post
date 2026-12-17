@@ -295,7 +295,7 @@ provision_target_locale() {
 
 for d in "${deployments[@]}"; do
     provision_target_locale "$d"
-    if [[ "${luks}" == 1 && "${tpm2}" == 1 && -f /run/gelatinous-live/ventoy ]]; then
+    if [[ "${luks}" == 1 && "${tpm2}" == 1 ]] && { [[ -f /run/gelatinous-live/ventoy ]] || has_karg gelatinous.live.pcr7-reenroll; }; then
         install -D -m 0644 /dev/null "${d}/etc/gelatinous/tpm2-reenroll-pcr7"
         fc_file="${d}/etc/selinux/targeted/contexts/files/file_contexts"
         [[ -f "${fc_file}" ]] || fc_file="/etc/selinux/targeted/contexts/files/file_contexts"

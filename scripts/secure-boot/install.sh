@@ -28,4 +28,11 @@ if [[ "$1" == gaming-nvidia ]]; then
     done
     depmod -a "$release"
 fi
+# Bind the MOK-signed ISO GRUB binary to the RPM-owned upstream grubx64.efi
+# without modifying the RPM-owned installed bootloader under /usr/lib/efi.
+grubs=(/usr/lib/efi/grub2/*/EFI/*/grubx64.efi)
+[[ ${#grubs[@]} == 1 ]]
+echo "$(cat grubx64.efi.sha256)  ${grubs[0]}" | sha256sum -c -
+install -Dm644 grubx64.efi /usr/share/gelatinous/secure-boot/grubx64.efi
+cmp grubx64.efi /usr/share/gelatinous/secure-boot/grubx64.efi
 install -Dm644 gelatinous.der /usr/share/gelatinous/secure-boot/gelatinous.der
