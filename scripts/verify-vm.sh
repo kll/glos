@@ -345,7 +345,7 @@ fi
 ssh_vm 'bootc status'
 
 echo "=== 3. Checking cosmic-greeter, resolved, avahi, printing, zram, oomd, firewalld, uupd, brew, flatpak, and firmware ==="
-for unit in cosmic-greeter.service cosmic-greeter-daemon.service accounts-daemon.service power-profiles-daemon.service systemd-resolved.service NetworkManager.service avahi-daemon.service cups.socket cups-browsed.service systemd-oomd.service fwupd-refresh.timer firewalld.service uupd.timer machines.target systemd-machined.socket systemd-mountfsd.socket systemd-nsresourced.socket; do
+for unit in cosmic-greeter.service cosmic-greeter-daemon.service accounts-daemon.service power-profiles-daemon.service systemd-resolved.service NetworkManager.service avahi-daemon.service cups.socket cups-browsed.service pcscd.socket systemd-oomd.service fwupd-refresh.timer firewalld.service uupd.timer lvm2-monitor.service lvm2-lvmpolld.socket dm-event.socket logrotate.timer machines.target systemd-machined.socket systemd-mountfsd.socket systemd-nsresourced.socket; do
     active="$(ssh_vm "systemctl is-active ${unit}" || true)"
     echo "  ${unit}: ${active}"
     # cups-browsed exits successfully when the distro disables all discovery.
@@ -800,6 +800,75 @@ ssh_vm 'su - cosmic -c "printf '\''%s\n'\'' '\''Gelatinous-Test-Passw0rd!'\'' | 
 }
 ssh_vm 'su - cosmic -c "TERM=xterm-256color clear >/dev/null && tput -T xterm-256color cols >/dev/null && openssl version >/dev/null && /usr/bin/time --version >/dev/null"' || {
     echo "ERROR: core CLI checks (clear/tput/openssl/time) failed as cosmic" >&2
+    exit 1
+}
+
+ssh_vm 'systemctl is-active uresourced.service >/dev/null' || {
+    echo "ERROR: system uresourced.service did not activate on user login" >&2
+    exit 1
+}
+for uunit in uresourced.service p11-kit-server.socket; do
+    ustate="$(ssh_vm "systemctl --machine=cosmic@.host --user is-active ${uunit}" || true)"
+    echo "  user unit ${uunit}: ${ustate}"
+    [[ "${ustate}" == "active" ]] || { echo "ERROR: user unit ${uunit} is '${ustate}'" >&2; exit 1; }
+done
+ssh_vm 'test -d /var/lib/logrotate' || {
+    echo "ERROR: /var/lib/logrotate missing on booted system" >&2
+    exit 1
+}
+ssh_vm 'ls -dZ /var/lib/logrotate | grep -q ":logrotate_var_lib_t:"' || {
+    echo "ERROR: /var/lib/logrotate missing logrotate_var_lib_t context" >&2
+    ssh_vm 'ls -ldZ /var/lib/logrotate 2>&1 || true' >&2
+    exit 1
+}
+ssh_vm 'systemctl start logrotate.service && [[ "$(systemctl show logrotate.service -p Result --value)" == "success" && "$(systemctl show logrotate.service -p ExecMainStatus --value)" == "0" ]]' || {
+    echo "ERROR: logrotate.service failed" >&2
+    ssh_vm 'journalctl -b -u logrotate.service --no-pager >&2 || true'
+    exit 1
+}
+pcsc_out="$(ssh_vm 'systemd-run --machine=cosmic@.host --user --pipe --wait --collect opensc-tool -l 2>&1 || true')"
+echo "opensc-tool -l output: ${pcsc_out}"
+if [[ "$(ssh_vm 'systemctl is-active pcscd.service || true')" != "active" ]]; then
+    echo "ERROR: pcscd.service did not socket-activate on opensc-tool -l" >&2
+    exit 1
+fi
+if grep -qiE 'SCardEstablishContext failed|Service not available|Authorization|polkit|denied|failed' <<<"${pcsc_out}"; then
+    echo "ERROR: pcscd/opensc-tool access failed inside active cosmic session: ${pcsc_out}" >&2
+    exit 1
+fi
+pcsc_errs="$(ssh_vm 'journalctl -b -u pcscd.service -p err --no-pager --output=cat || true')"
+if [[ -n "${pcsc_errs}" ]]; then
+    echo "ERROR: pcscd.service logged errors:" >&2
+    echo "${pcsc_errs}" >&2
+    exit 1
+fi
+ssh_vm 'lvm version >/dev/null' || {
+    echo "ERROR: lvm version failed on booted VM" >&2
+    exit 1
+}
+ssh_vm 'su - cosmic -c "
+    set -euo pipefail
+    python --version >/dev/null
+    g++ --version >/dev/null
+    make --version >/dev/null
+    buildah --version >/dev/null
+    jq --version >/dev/null
+    sqlite3 --version >/dev/null
+    man --version >/dev/null
+    opensc-tool -i >/dev/null
+    command -v pkcs11-tool >/dev/null
+    playerctl --version >/dev/null
+    t=\$(mktemp -d)
+    trap \"rm -rf \${t}\" EXIT
+    python3 -m venv \"\${t}/venv\"
+    \"\${t}/venv/bin/pip\" --version >/dev/null
+    printf \"%s\n\" \"#include <stdatomic.h>\" \"int main(void) { _Atomic __int128 x = 0; return (int)atomic_fetch_add(&x, 1); }\" > \"\${t}/atomic_test.c\"
+    gcc -O2 \"\${t}/atomic_test.c\" -Wl,--no-as-needed -latomic -o \"\${t}/atomic_test\"
+    ldd_atomic=\$(ldd \"\${t}/atomic_test\")
+    grep -qF \"libatomic.so.1\" <<<\"\${ldd_atomic}\"
+    \"\${t}/atomic_test\"
+"' || {
+    echo "ERROR: non-root runtime/toolchain checks (libatomic/venv/gcc/buildah/man/opensc/playerctl) failed as cosmic" >&2
     exit 1
 }
 

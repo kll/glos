@@ -202,19 +202,45 @@ OCI image:
   (`connection.mdns=1`) handle resolve-only `.local` lookups alongside
   `10-gelatinous-hostname.conf` (`hostname-mode=none`), `DEFAULT_HOSTNAME="gelatinous"`,
   and `firewalld`'s default `mdns` rule.
-- **Common plumbing:** `glibc-all-langpacks`, `cracklib-dicts`, explicit hardware firmware
-  (`linux-firmware` plus its 13 split Recommends, Intel Wi-Fi/SOF/VSC/ALSA,
+- **Host compiler toolchain exception:** Alongside runtime/compatibility shared
+  libraries (`libatomic`, `libxcrypt-compat`, `ncurses-compat-libs`, `libquadmath`,
+  `libitm`, `libnsl`, `libaio`, `liburing`, `numactl-libs`, `elfutils-libs`,
+  `libglvnd-gles`, `mesa-libGLU`, `libXScrnSaver`), `gcc`, `gcc-c++`, `make`,
+  `binutils`, and `patch` (~280 MiB installed, matching `projectbluefin/utah`'s
+  `packages/base.toml`) are installed on the host as an explicit exception to the
+  Flatpak-first rule so `node-gyp`, native linking against host runtime libraries,
+  and self-contained Homebrew builds work directly on the host. System `*-devel`
+  headers (`python3-devel`, `openssl-devel`, etc.) remain excluded so general
+  source builds stay inside Distrobox or Homebrew; overall Tiers 1–4 runtime,
+  plumbing, and toolchain additions add roughly 0.5 GB to the base OS and live
+  ISO footprint.
+- **Common plumbing:** `glibc-all-langpacks`, `cracklib-dicts`, runtime/compat
+  shared libraries listed above, `python-pip-wheel`, `python-unversioned-command`,
+  `man-db` (`man-pages` omitted under `tsflags=nodocs`), explicit hardware firmware
+  (`linux-firmware` plus its 13 split Recommends, Intel Wi-Fi/SOF/VSC/NPU/ALSA,
   libertas, and `microcode_ctl` since `install_weak_deps=False` omits weak
-  deps), `btrfs-progs`, PipeWire + WirePlumber, NetworkManager, BlueZ, UPower,
-  `power-profiles-daemon`, the `oo7` Secret Service stack (`oo7-daemon`,
-  `oo7-portal`, `pam_oo7.so` in `/etc/pam.d/greetd`, `oo7-cli`,
-  `git-credential-oo7`; `gnome-keyring` forbidden), `avahi`, CUPS/SANE printing
-  and scanning, `zram-generator` + `systemd-oomd`, hardware daemons (`fwupd`,
-  `bolt`, `switcheroo-control`, `thermald`, `iio-sensor-proxy`, `colord`),
-  GTK4/libadwaita, Qt5/Qt6 Wayland, GStreamer codecs, core/emoji/CJK fonts,
-  GVFS (MTP/AFC/gphoto2/SMB/NFS), UDisks + `libblockdev-btrfs`, Podman +
-  Distrobox + `systemd-container` (`machinectl`/`systemd-nspawn`), Homebrew,
-  `ujust`, `uupd`.
+  deps), `btrfs-progs` + `lvm2` (omitted from initramfs via `50-gelatinous-btrfs.conf`
+  and masked from auto-activation on `gelatinous.live` install media via
+  `/run/udev/rules.d/69-dm-lvm.rules` + `lvm2-monitor.service.d`), PipeWire
+  (`pipewire-plugin-libcamera` + `libcamera-ipa`) + WirePlumber, NetworkManager,
+  BlueZ, UPower, `power-profiles-daemon`, the `oo7` Secret Service stack
+  (`oo7-daemon`, `oo7-portal`, `pam_oo7.so` in `/etc/pam.d/greetd`, `oo7-cli`,
+  `git-credential-oo7`; `gnome-keyring` forbidden), smartcard/PKCS#11 stack
+  (`pcsc-lite`, `pcsc-lite-ccid`, `opensc`, `gnupg2-scdaemon`, `p11-kit-server`;
+  `pkcs11-provider` ships inert/commented-out matching Fedora), `avahi`, CUPS/SANE
+  printing and scanning (including `bluez-cups`, `cups-filters-driverless`,
+  `cups-ipptool`, and SANE scanner/camera drivers), `zram-generator` + `systemd-oomd`
+  + `uresourced`, hardware daemons (`fwupd` with UEFI capsule & ModemManager
+  plugins, `bolt`, `switcheroo-control`, `thermald`, `iio-sensor-proxy`, `colord`),
+  Intel media runtimes (`libva-intel-media-driver`, `intel-vpl-gpu-rt`,
+  `intel-mediasdk`), GTK4/libadwaita, Qt5/Qt6 Wayland, GStreamer codecs,
+  core/emoji/CJK/mono/serif fonts, GVFS (MTP/AFC/gphoto2/SMB/NFS), UDisks +
+  `libblockdev-btrfs`, `logrotate`, Podman + Buildah + Distrobox +
+  `systemd-container` (`machinectl`/`systemd-nspawn`), Homebrew, `ujust`, `uupd`.
+  Note that `elfutils-libs` pulls `elfutils-debuginfod-client`, which exports
+  `DEBUGINFOD_URLS=https://debuginfod.project-hummingbird.io/` in login shells
+  (matching upstream Hummingbird; Fedora 44 RPM build-IDs will miss on
+  Hummingbird's debuginfod server).
 
 ### Image hierarchy
 

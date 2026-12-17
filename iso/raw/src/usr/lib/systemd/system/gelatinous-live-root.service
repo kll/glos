@@ -19,3 +19,6 @@ RemainAfterExit=yes
 ExecStartPre=/bin/sh -c 'if [ -d /sysroot/composefs ]; then mkdir -p /run/gelatinous-live/composefs && mount --bind /sysroot/composefs /run/gelatinous-live/composefs; fi'
 ExecStart=/usr/lib/systemd/systemd-volatile-root overlay /sysroot
 ExecStartPost=/bin/sh -c 'if [ -d /run/gelatinous-live/composefs ]; then mount --bind /run/gelatinous-live/composefs /sysroot/composefs && umount /run/gelatinous-live/composefs; fi'
+# Mask 69-dm-lvm.rules in /run before switch_root so live boots never auto-activate
+# existing LVM volume groups on candidate install disks (leaves installed /etc untouched).
+ExecStartPost=/bin/sh -c 'mkdir -p /run/udev/rules.d && ln -sfn /dev/null /run/udev/rules.d/69-dm-lvm.rules'

@@ -8,6 +8,7 @@ FLAVOR="${FLAVOR:-work}"
 UNENCRYPTED=0
 ISO_USB=0
 LIVE_ONLY=0
+LVM_TARGET=0
 SECURE_BOOT=""
 DISK=""
 TARGET_SIZE="${TARGET_SIZE:-20G}"
@@ -27,6 +28,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --live-only)
             LIVE_ONLY=1
+            shift
+            ;;
+        --lvm-target)
+            LVM_TARGET=1
             shift
             ;;
         --no-secure-boot)
@@ -660,13 +665,59 @@ check_system_clean() {
     check_no_avc_denials "${phase}"
 }
 
+if [[ "${LVM_TARGET}" == "1" ]]; then
+    echo "========================================================================"
+    echo "Stage 0: Formatting target /dev/${TARGET_DEV} with GPT + LVM2 PV/VG/LV"
+    echo "========================================================================"
+    launch_qemu live 0 "${WORK_DIR}/stage0-lvm-serial.log"
+    wait_for_ssh 90 "${WORK_DIR}/stage0-lvm-serial.log"
+    ssh_vm "
+        set -euo pipefail
+        printf 'label: gpt\ntype=E6D6D379-F507-44C2-A23C-238F2A3DF928\n' | sfdisk /dev/${TARGET_DEV}
+        udevadm settle
+        pvcreate -ff -y /dev/${TARGET_DEV}1
+        vgcreate glos-lvm-test /dev/${TARGET_DEV}1
+        lvcreate -y -L 1G -n root glos-lvm-test
+        mkfs.ext4 -q /dev/glos-lvm-test/root
+        vgchange -an glos-lvm-test
+        sync
+    " || {
+        echo "ERROR: Stage 0 LVM setup on /dev/${TARGET_DEV} failed" >&2
+        exit 1
+    }
+    poweroff_vm
+fi
+
 echo "========================================================================"
-echo "Stage 1: Live medium boot & ADR-0001 installation (UNENCRYPTED=${UNENCRYPTED}, SECURE_BOOT=${SECURE_BOOT})"
+echo "Stage 1: Live medium boot & ADR-0001 installation (UNENCRYPTED=${UNENCRYPTED}, SECURE_BOOT=${SECURE_BOOT}, LVM_TARGET=${LVM_TARGET})"
 echo "========================================================================"
 start_swtpm
 launch_qemu live 1 "${WORK_DIR}/stage1-live-serial.log"
 wait_for_ssh 90 "${WORK_DIR}/stage1-live-serial.log"
 check_system_clean "stage1-live-boot"
+
+ssh_vm '
+    set -euo pipefail
+    test -L /run/udev/rules.d/69-dm-lvm.rules
+    [[ "$(readlink /run/udev/rules.d/69-dm-lvm.rules)" == "/dev/null" ]]
+    [[ "$(systemctl is-active lvm2-monitor.service 2>/dev/null || true)" == "inactive" ]]
+' || {
+    echo "ERROR: live LVM auto-activation mask/unit guard check failed" >&2
+    exit 1
+}
+if [[ "${LVM_TARGET}" == "1" ]]; then
+    ssh_vm "
+        set -euo pipefail
+        udevadm settle
+        active_lvs=\"\$(lvs --noheadings -o lv_name -S 'lv_active=active' 2>/dev/null || true)\"
+        [[ -z \"\${active_lvs}\" ]] || { echo \"ERROR: LVM volume auto-activated on live boot: \${active_lvs}\" >&2; exit 1; }
+        [[ ! -e /dev/glos-lvm-test/root ]]
+        [[ \"\$(lsblk -rnpo TYPE /dev/${TARGET_DEV})\" == *part* ]]
+    " || {
+        echo "ERROR: live LVM target verification failed on /dev/${TARGET_DEV}" >&2
+        exit 1
+    }
+fi
 
 ssh_vm 'grep -qE "(^| )gelatinous\.live( |$)" /proc/cmdline && grep -qE "(^| )gelatinous\.live\.installer=gnome-setup( |$)" /proc/cmdline' || {
     echo "ERROR: live /proc/cmdline missing gelatinous.live args" >&2
@@ -906,6 +957,26 @@ if overlap:
 PY
 fi
 
+if [[ "${LVM_TARGET}" == "1" ]]; then
+    lvm_cands="$(ssh_vm 'varlinkctl call --collect --json=short /run/systemd/io.systemd.SysInstall io.systemd.SysInstall.ListCandidateDevices '\''{"definitions":["/run/gelatinous-live/repart.d"]}'\''')" || {
+        echo "ERROR: SysInstall.ListCandidateDevices failed for LVM target" >&2
+        exit 1
+    }
+    python3 - "${TARGET_DEV}" "${lvm_cands}" <<'PY'
+import json, sys
+
+target_node = f"/dev/{sys.argv[1]}"
+parsed = json.loads(sys.argv[2])
+items = parsed if isinstance(parsed, list) else [parsed]
+match = next((i for i in items if isinstance(i, dict) and i.get("node") == target_node), None)
+if not match:
+    sys.exit(f"ERROR: LVM target {target_node} missing from SysInstall.ListCandidateDevices: {items}")
+if match.get("fit") != "insufficient_free_space":
+    sys.exit(f"ERROR: expected fit='insufficient_free_space' for LVM target {target_node}, got {match!r}")
+print(f"Verified SysInstall candidate fit='insufficient_free_space' for LVM target {target_node}")
+PY
+fi
+
 disk_coords=""
 for _ in $(seq 1 15); do
     qmp_cmd screendump "${WORK_DIR}/screenshots/01e-live-gnome-setup-disk.ppm"
@@ -993,9 +1064,47 @@ if [[ "${UNENCRYPTED}" == "1" ]]; then
 fi
 echo "Clicking target disk /dev/${TARGET_DEV} at (${DISK_X}, ${DISK_Y})..."
 qmp_cmd click "${DISK_X}" "${DISK_Y}"
-sleep 1.5
-echo "Confirming 'Begin Installation?' alert dialog..."
-qmp_cmd key "ret"
+if [[ "${LVM_TARGET}" == "1" ]]; then
+    echo "Waiting for 'Erase and Install' 3s safety countdown on non-empty LVM disk..."
+    sleep 5
+    ppm_to_png_and_check "${WORK_DIR}/screenshots/01e2-live-erase-confirm.ppm" "${WORK_DIR}/screenshots/01e2-live-erase-confirm.png" "01e2-live-erase-confirm"
+    read -r ERASE_X ERASE_Y < <(python3 - "${WORK_DIR}/screenshots/01e2-live-erase-confirm.ppm" <<'PY'
+import sys
+
+def read_ppm(path):
+    with open(path, "rb") as f:
+        assert f.readline().strip() == b"P6"
+        line = f.readline()
+        while line.startswith(b"#"):
+            line = f.readline()
+        w, h = map(int, line.split())
+        assert int(f.readline().strip()) == 255
+        return w, h, f.read(w * h * 3)
+
+w, h, rgb = read_ppm(sys.argv[1])
+def is_destructive_red(x, y):
+    idx = (y * w + x) * 3
+    r, g, b = rgb[idx], rgb[idx + 1], rgb[idx + 2]
+    return r > g + 8 and r > b + 8
+
+cx_mid = w // 2
+ys = [y for y in range(250, min(600, h)) if is_destructive_red(cx_mid, y)]
+if ys:
+    cy = (min(ys) + max(ys)) // 2
+    xs = [x for x in range(400, min(880, w)) if is_destructive_red(x, cy)]
+    cx = ((min(xs) + max(xs)) // 2) if xs else cx_mid
+    print(f"{cx} {cy}")
+else:
+    print("640 444")
+PY
+    )
+    echo "Clicking 'Erase and Install' at (${ERASE_X}, ${ERASE_Y})..."
+    qmp_cmd click "${ERASE_X}" "${ERASE_Y}"
+else
+    sleep 1.5
+    echo "Confirming 'Begin Installation?' alert dialog..."
+    qmp_cmd key "ret"
+fi
 
 echo "Waiting for real gnome-setup installation + gelatinous-sysinstall-post@dev-${TARGET_DEV}.service..."
 wait_for_live_oneshot_unit \
