@@ -85,6 +85,7 @@ if [[ -d /tmp/signed ]]; then
     signed=1
     (cd /tmp/signed && sha256sum -c SHA256SUMS)
     cmp /tmp/signed/gelatinous.der /usr/share/gelatinous/secure-boot/gelatinous.der
+    cmp /tmp/signed/grubx64.efi /usr/share/gelatinous/secure-boot/grubx64.efi
     cmp "/tmp/signed/${FLAVOR%-nvidia}" /usr/lib/modules/*/vmlinuz
     if [[ "$FLAVOR" != work ]]; then
         grep -Fx 'kargs = ["lockdown=integrity"]' /usr/lib/bootc/kargs.d/10-gaming-lockdown.toml

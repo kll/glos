@@ -27,7 +27,7 @@ just iso                               # or build from local source (work|gaming
 
 Copy `output/iso/gelatinous-<flavor>-installer.iso` onto your Ventoy USB partition (`rsync -h --progress ... /run/media/$USER/Ventoy/` or `cp`, then `sync`) and select **Boot in normal mode** in Ventoy (verified on `1.1.19`; `build-iso.sh` prints the exact byte count and SHA-256 of each build).
 
-On Ventoy boots, `gelatinous-live-iso` removes Ventoy's dracut `pre-pivot` hooks before `switch_root` so `/etc` keeps its SELinux `etc_t` label (avoiding `tmpfs_t` denials during `gelatinous-live-setup`). When booting under UEFI Secure Boot via Ventoy, Ventoy's MOK also alters live PCR 7: the installer automatically detects Ventoy, enrolls a temporary PCR 0 TPM2 unlock token during installation, and upgrades it to bare-metal PCR 7 on first reboot via `gelatinous-tpm2-reenroll.service`. *(Wait for `Finished gelatinous-tpm2-reenroll.service` automatically in the background; no manual step needed.)*
+On Ventoy boots, `gelatinous-live-iso` removes Ventoy's dracut `pre-pivot` hooks before `switch_root` so `/etc` keeps its SELinux `etc_t` label (avoiding `tmpfs_t` denials during `gelatinous-live-setup`). When booting under UEFI Secure Boot via Ventoy or a MOK-signed live ISO (where live GRUB uses the Gelatinous MOK while the installed ESP uses upstream Fedora-signed GRUB), live PCR 7 differs from installed PCR 7: the installer automatically enrolls a temporary PCR 0 TPM2 unlock token during installation and upgrades it to bare-metal PCR 7 on first reboot via `gelatinous-tpm2-reenroll.service`. *(Wait for `Finished gelatinous-tpm2-reenroll.service` automatically in the background; no manual step needed.)*
 
 ### Option B — Flash Directly to a USB Drive (`dd`)
 
@@ -43,7 +43,7 @@ sync
 ## 2. Firmware, Live Boot, & ADR-0001 Installation
 
 1. **Firmware settings:**
-   - **CI releases, all flavors** — Enable Secure Boot and TPM 2.0. [Enroll the Gelatinous MOK](secure-boot.md) before starting the installer. Local builds without `MOK_SIGNED=1` retain the upstream kernel authorities.
+   - **CI releases, all flavors** — Enable Secure Boot and TPM 2.0. On a fresh machine without the Gelatinous MOK enrolled, booting the ISO (direct `dd` USB or Ventoy **normal mode**) automatically launches **MokManager**: select **Enroll key from disk** → **`GLOS-EFI`** → **`ENROLL_GELATINOUS_MOK.cer`** → **Continue** → **Yes** → **Reboot** (see [secure-boot.md](secure-boot.md) to verify the fingerprint or enroll manually via `mokutil` / the GRUB menu entry). Local builds without `MOK_SIGNED=1` retain the upstream kernel authorities.
 2. **Live boot & installation (`gnome-setup`):** Boot the `.iso` (via Ventoy or UEFI USB). Select `Gelatinous OS Live (try or install)`, confirm it boots into COSMIC Wayland (`liveuser`) with Google Chrome on the dock, working Wi-Fi, `.local` mDNS, and autostarts **gnome-setup**:
    - Step through **Welcome** (Language), **Keyboard Layout**, **Prerelease Warning / EULA**, and click **Install Now** on **Welcome Gelatinous OS** (`glos-logo` slime mascot). *(You can click **Try Gelatinous OS** or launch **Google Chrome** from the dock in live mode to test Wi-Fi, browsing, and `.local` mDNS first.)*
 3. **Install modes:**
@@ -53,7 +53,7 @@ sync
 ## 3. First Boot (`cosmic-initial-setup` OEM), TPM2 Unlock, & Login
 
 1. Remove the USB drive and power on the installed machine:
-   - With TPM 2.0 enrolled (PCR 7 directly, or PCR 0 -> PCR 7 via `gelatinous-tpm2-reenroll.service` after a Ventoy install), confirm the system unlocks unattended without prompting for a recovery key.
+   - With TPM 2.0 enrolled (PCR 7 directly, or PCR 0 -> PCR 7 via `gelatinous-tpm2-reenroll.service` after a Ventoy or MOK-signed ISO install), confirm the system unlocks unattended without prompting for a recovery key.
    - Confirm first boot launches **COSMIC Initial Setup (`cosmic-initial-setup`)** in OEM mode (`UID 984`), allowing Accessibility, Wi-Fi, Language, Keyboard Layout, **Create your account** (Full name, User name, Password, Gelatinous avatar), **Timezone and location**, **Personalize appearance**, **Layout configuration**, **Workspaces for your workflow**, **New keyboard shortcuts**, and **Fast and efficient** (Launcher).
    - After clicking **Finish**, confirm `gelatinous-oem-handoff.service` transfers OEM settings to your new `UID 1000` user, `greetd` transitions automatically to **`cosmic-greeter`**, and logging in lands cleanly on the COSMIC desktop with **Google Chrome** on the dock and no repeat initial setup wizard.
 2. **Recovery key test:** Temporarily clear or disable TPM unlock (or test a TPM-less boot / `systemd-cryptenroll` check), verify the graphical Plymouth LUKS prompt (`watermark.png` slime mascot) accepts the saved recovery key, and confirm normal `cosmic-greeter` login.

@@ -1,5 +1,5 @@
 [Unit]
-Description=Re-enroll LUKS2 TPM2 token to bare-metal PCR 7 after Ventoy install
+Description=Re-enroll LUKS2 TPM2 token to bare-metal PCR 7 after live install
 ConditionKernelCommandLine=!gelatinous.live
 ConditionPathExists=/etc/gelatinous/tpm2-reenroll-pcr7
 Wants=tpm2.target

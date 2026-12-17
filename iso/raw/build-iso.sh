@@ -105,12 +105,21 @@ KVER="${kvers[0]}"
 shim_path="$(podman run --rm --entrypoint /bin/bash "${IMAGE_REF}" -c \
     'find /usr/lib/efi/shim -name shimx64.efi | sort | head -n1')"
 [[ -n "${shim_path}" ]] || { echo "ERROR: no shimx64.efi found in ${IMAGE_REF}" >&2; exit 1; }
+mm_path="$(podman run --rm --entrypoint /bin/bash "${IMAGE_REF}" -c \
+    'find /usr/lib/efi/shim -name mmx64.efi | sort | head -n1')"
+[[ -n "${mm_path}" ]] || { echo "ERROR: no mmx64.efi found in ${IMAGE_REF}" >&2; exit 1; }
+iso_grub_path="$(podman run --rm --entrypoint /bin/bash "${IMAGE_REF}" -c \
+    'if [[ -f /usr/share/gelatinous/secure-boot/grubx64.efi ]]; then echo /usr/share/gelatinous/secure-boot/grubx64.efi; elif [[ -f /usr/share/gelatinous/iso/gcdx64.efi ]]; then echo /usr/share/gelatinous/iso/gcdx64.efi; fi')"
+[[ -n "${iso_grub_path}" ]] || { echo "ERROR: no ISO GRUB binary found in ${IMAGE_REF}" >&2; exit 1; }
+mok_cert_path="$(podman run --rm --entrypoint /bin/bash "${IMAGE_REF}" -c \
+    'if [[ -f /usr/share/gelatinous/secure-boot/gelatinous.der ]]; then echo /usr/share/gelatinous/secure-boot/gelatinous.der; fi')"
 
 ISO_ROOT="${TMPDIR_WORK}/iso-root"
 SQUASH_SRC="${TMPDIR_WORK}/squash-src"
 mkdir -p \
     "${ISO_ROOT}/images/pxeboot" \
     "${ISO_ROOT}/EFI/BOOT/fonts" \
+    "${ISO_ROOT}/EFI/fedora/fonts" \
     "${ISO_ROOT}/boot/grub/fonts" \
     "${ISO_ROOT}/LiveOS" \
     "${SQUASH_SRC}/LiveOS"
@@ -119,14 +128,20 @@ CID="$(podman create "${IMAGE_REF}")"
 podman cp "${CID}:/usr/lib/modules/${KVER}/vmlinuz" "${ISO_ROOT}/images/pxeboot/vmlinuz"
 podman cp "${CID}:/usr/lib/modules/${KVER}/initramfs.img" "${ISO_ROOT}/images/pxeboot/initrd.img"
 podman cp "${CID}:${shim_path}" "${ISO_ROOT}/EFI/BOOT/BOOTX64.EFI"
-podman cp "${CID}:/usr/share/gelatinous/iso/gcdx64.efi" "${ISO_ROOT}/EFI/BOOT/grubx64.efi"
+podman cp "${CID}:${mm_path}" "${ISO_ROOT}/EFI/BOOT/mmx64.efi"
+podman cp "${CID}:${iso_grub_path}" "${ISO_ROOT}/EFI/BOOT/grubx64.efi"
+if [[ -n "${mok_cert_path}" ]]; then
+    podman cp "${CID}:${mok_cert_path}" "${ISO_ROOT}/ENROLL_GELATINOUS_MOK.cer"
+fi
 if podman cp "${CID}:/usr/share/gelatinous/iso/unicode.pf2" "${ISO_ROOT}/EFI/BOOT/fonts/unicode.pf2" 2>/dev/null; then
+    cp "${ISO_ROOT}/EFI/BOOT/fonts/unicode.pf2" "${ISO_ROOT}/EFI/fedora/fonts/unicode.pf2"
     cp "${ISO_ROOT}/EFI/BOOT/fonts/unicode.pf2" "${ISO_ROOT}/boot/grub/fonts/unicode.pf2"
 fi
 podman rm -f "${CID}" >/dev/null
 CID=""
 
 cp "${EVIDENCE}/grub.cfg" "${ISO_ROOT}/EFI/BOOT/grub.cfg"
+cp "${EVIDENCE}/grub.cfg" "${ISO_ROOT}/EFI/fedora/grub.cfg"
 cp "${EVIDENCE}/grub.cfg" "${ISO_ROOT}/boot/grub/grub.cfg"
 
 # Keep LiveOS/os-disk.raw a regular file (never a symlink) inside squashfs.img;

@@ -239,8 +239,10 @@ flowchart LR
 ## Security hardening (`work` image)
 
 - **SELinux Enforcing:** Inherited out of the box from Hummingbird/Fedora.
-- **Secure Boot (Milestone 3C)** keeps the upstream shim and GRUB. Release
-  kernels and external NVIDIA modules share one Gelatinous MOK. Upstream
+- **Secure Boot (Milestone 3C)** keeps the upstream shim and installed GRUB.
+  Release kernels, external NVIDIA modules, and the ISO-only `grubx64.efi` copy
+  (`/usr/share/gelatinous/secure-boot/grubx64.efi`) share one Gelatinous MOK so
+  unenrolled machines automatically enter `MokManager` on ISO boot. Upstream
   in-tree modules retain their kernel-native signatures. The full path and
   migration requirements are in [Secure Boot signing](secure-boot.md).
 - **Other hardening:** Read-only composefs `/usr` via `bootc` on `btrfs`, kernel
@@ -640,10 +642,16 @@ Explicit triggers to introduce a nested OCI package factory
   and wraps it into a standard Ventoy-compatible UEFI hybrid ISO9660
   (`iso/raw/build-iso.sh`: `xorriso -iso-level 3`, `-volid GELATINOUS_WORK`,
   appended GPT EFI System Partition + El Torito UEFI `BOOTX64.EFI` `shimx64.efi` →
-  signed `gcdx64.efi` from `grub2-efi-x64-cdboot`, `boot/grub/grub.cfg` +
-  `EFI/BOOT/grub.cfg`, and `LiveOS/squashfs.img` packing `LiveOS/os-disk.raw`).
-  Unlike an unsigned `systemd-boot` ISO, `shimx64.efi` → `gcdx64.efi` →
-  Fedora-signed `vmlinuz` boots under full UEFI Secure Boot (`SecureBoot=1`)
+  `mmx64.efi` + `ENROLL_GELATINOUS_MOK.cer` + MOK-signed `grubx64.efi` on CI
+  releases or Fedora-signed `gcdx64.efi` on local unsigned builds,
+  `boot/grub/grub.cfg` + `EFI/BOOT/grub.cfg` + `EFI/fedora/grub.cfg`, and
+  `LiveOS/squashfs.img` packing `LiveOS/os-disk.raw`). On unenrolled machines,
+  `shimx64.efi` fails verification on the MOK-signed ISO `grubx64.efi` and
+  automatically launches `mmx64.efi` (`MokManager`) to enroll
+  `ENROLL_GELATINOUS_MOK.cer` from `GLOS-EFI` (matching Ventoy's Secure Boot UX
+  on both direct `dd` USB and Ventoy normal mode), with a manual GRUB menu entry
+  as fallback. Unlike an unsigned `systemd-boot` ISO, `shimx64.efi` → GRUB →
+  signed `vmlinuz` boots under full UEFI Secure Boot (`SecureBoot=1`)
   from CD-ROM, raw `dd` USB, and Ventoy (`dm-linear`). Because Hummingbird's
   `/etc/os-release` uses `ID="hummingbird"` rather than `ID=fedora`, Ventoy's
   initrd `ventoy-uauto-hook.sh` skips disabling SELinux while still installing
@@ -653,12 +661,13 @@ Explicit triggers to introduce a nested OCI package factory
   fails under `Enforcing`). `gelatinous-live-iso` therefore removes any
   Ventoy `pre-pivot` hooks whenever Ventoy is detected, and
   `gelatinous-live-setup` removes `com.system76.CosmicInitialSetup.desktop`
-  before creating `liveuser`. On Ventoy Secure Boot where Ventoy's MOK alters
-  live PCR 7, `gelatinous-live-definitions` detects `/run/gelatinous-live/ventoy`,
-  enrolls a temporary PCR 0 TPM2 slot, and `gelatinous-sysinstall-post` stages
-  `/etc/gelatinous/tpm2-reenroll-pcr7` so `gelatinous-tpm2-reenroll.service`
-  atomically upgrades the LUKS2 TPM2 token to bare-metal PCR 7 on first
-  installed boot.
+  before creating `liveuser`. On Ventoy or MOK-signed ISO Secure Boot where live
+  PCR 7 differs from the installed Fedora-signed GRUB chain,
+  `gelatinous-live-definitions` detects `/run/gelatinous-live/ventoy` or
+  `gelatinous.live.pcr7-reenroll`, enrolls a temporary PCR 0 TPM2 slot, and
+  `gelatinous-sysinstall-post` stages `/etc/gelatinous/tpm2-reenroll-pcr7` so
+  `gelatinous-tpm2-reenroll.service` atomically upgrades the LUKS2 TPM2 token to
+  bare-metal PCR 7 on first installed boot.
 - **Verified Milestone 3B results (2026-12-06):**
   - **Base `work` (`4.42 GB` image):** `scripts/test-image-contract.sh work`
     passed 6/6 checks (`80` manifest entries including `google-chrome-stable

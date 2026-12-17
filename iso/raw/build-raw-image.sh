@@ -273,25 +273,64 @@ grep -qix '/EFI/BOOT/grubx64.efi' /run/work/evidence/esp-files.txt || {
     exit 1
 }
 
-if [[ -f /usr/share/gelatinous/iso/gcdx64.efi ]]; then
+iso_grub=""
+iso_grub_flags=()
+if [[ -f /usr/share/gelatinous/secure-boot/grubx64.efi ]]; then
+    # MOK-signed GRUB triggers shim -> MokManager automatically on unenrolled
+    # machines (matching Ventoy UX). Because shim verifies GRUB via MokList
+    # instead of its embedded vendor cert, live PCR 7 differs from installed
+    # boot; gelatinous.live.pcr7-reenroll upgrades temporary PCR 0 -> PCR 7.
+    iso_grub="/usr/share/gelatinous/secure-boot/grubx64.efi"
+    iso_grub_flags+=(--pcr7-reenroll)
+elif [[ -f /usr/share/gelatinous/iso/gcdx64.efi ]]; then
+    iso_grub="/usr/share/gelatinous/iso/gcdx64.efi"
+fi
+
+if [[ -n "${iso_grub}" ]]; then
+    mm_efi=""
+    if [[ -f "${vendor}/mmx64.efi" ]]; then
+        mm_efi="${vendor}/mmx64.efi"
+    else
+        for cand in /usr/lib/efi/shim/*/EFI/*/mmx64.efi; do
+            if [[ -f "${cand}" ]]; then
+                mm_efi="${cand}"
+                break
+            fi
+        done
+    fi
+    [[ -n "${mm_efi}" ]] || { echo "ERROR: no mmx64.efi found for ISO efiboot.img" >&2; exit 1; }
+
+    mok_cert=""
+    if [[ -f /usr/share/gelatinous/secure-boot/gelatinous.der ]]; then
+        mok_cert="/usr/share/gelatinous/secure-boot/gelatinous.der"
+        iso_grub_flags+=(--mok-menu)
+    fi
+
     iso_timeout=5
     if [[ "${VM_DEBUG}" == "1" ]]; then
         iso_timeout=2
     fi
     python3 /run/work/medium.py iso-grub-cfg \
-        /run/work/evidence/entry-live.conf "${ISO_LABEL}" "${iso_timeout}" \
+        /run/work/evidence/entry-live.conf "${ISO_LABEL}" "${iso_timeout}" "${iso_grub_flags[@]}" \
         > /run/work/evidence/grub.cfg
     rm -f /run/work/evidence/efiboot.img
-    mkfs.fat -C -F 16 -n GLOS-EFI /run/work/evidence/efiboot.img 16384 >/dev/null
+    mkfs.fat -C -F 16 -n GLOS-EFI /run/work/evidence/efiboot.img 24576 >/dev/null
     mkdir -p /run/efi-iso-mnt
     mount -o loop /run/work/evidence/efiboot.img /run/efi-iso-mnt
-    install -d /run/efi-iso-mnt/EFI/BOOT/fonts
+    install -d /run/efi-iso-mnt/EFI/BOOT/fonts /run/efi-iso-mnt/EFI/fedora/fonts
     install -m 0644 "${vendor}/shimx64.efi" /run/efi-iso-mnt/EFI/BOOT/BOOTX64.EFI
-    install -m 0644 /usr/share/gelatinous/iso/gcdx64.efi /run/efi-iso-mnt/EFI/BOOT/grubx64.efi
+    install -m 0644 "${mm_efi}" /run/efi-iso-mnt/EFI/BOOT/mmx64.efi
+    install -m 0644 "${iso_grub}" /run/efi-iso-mnt/EFI/BOOT/grubx64.efi
     install -m 0644 /run/work/evidence/grub.cfg /run/efi-iso-mnt/EFI/BOOT/grub.cfg
+    install -m 0644 /run/work/evidence/grub.cfg /run/efi-iso-mnt/EFI/fedora/grub.cfg
     if [[ -f /usr/share/gelatinous/iso/unicode.pf2 ]]; then
         install -m 0644 /usr/share/gelatinous/iso/unicode.pf2 /run/efi-iso-mnt/EFI/BOOT/fonts/unicode.pf2
+        install -m 0644 /usr/share/gelatinous/iso/unicode.pf2 /run/efi-iso-mnt/EFI/fedora/fonts/unicode.pf2
     fi
+    if [[ -n "${mok_cert}" ]]; then
+        install -m 0644 "${mok_cert}" /run/efi-iso-mnt/ENROLL_GELATINOUS_MOK.cer
+    fi
+    find /run/efi-iso-mnt -type f | sed 's|^/run/efi-iso-mnt||' | sort > /run/work/evidence/efiboot-files.txt
     sync
     umount /run/efi-iso-mnt
     fsck.fat -n /run/work/evidence/efiboot.img

@@ -90,11 +90,11 @@ for req in /dev/kvm qemu-system-x86_64 swtpm; do
 done
 
 if [[ "${SECURE_BOOT}" == "1" ]]; then
-    OVMF_CODE="/usr/share/edk2/ovmf/OVMF_CODE.secboot.fd"
-    OVMF_VARS_SRC="/usr/share/edk2/ovmf/OVMF_VARS.secboot.fd"
+    OVMF_CODE="${OVMF_CODE:-/usr/share/edk2/ovmf/OVMF_CODE.secboot.fd}"
+    OVMF_VARS_SRC="${OVMF_VARS_SRC:-/usr/share/edk2/ovmf/OVMF_VARS.secboot.fd}"
 else
-    OVMF_CODE="/usr/share/edk2/ovmf/OVMF_CODE.fd"
-    OVMF_VARS_SRC="/usr/share/edk2/ovmf/OVMF_VARS.fd"
+    OVMF_CODE="${OVMF_CODE:-/usr/share/edk2/ovmf/OVMF_CODE.fd}"
+    OVMF_VARS_SRC="${OVMF_VARS_SRC:-/usr/share/edk2/ovmf/OVMF_VARS.fd}"
 fi
 if [[ ! -f "${OVMF_CODE}" || ! -f "${OVMF_VARS_SRC}" ]]; then
     echo "ERROR: missing OVMF firmware (${OVMF_CODE}, ${OVMF_VARS_SRC})" >&2
@@ -735,7 +735,15 @@ if [[ "${LIVE_ONLY}" == "1" ]]; then
         test -f /usr/lib/firmware/regulatory.db
     '
     if [[ "${SECURE_BOOT}" == "1" ]]; then
-        ssh_vm 'grep -qx "Encrypt=key-file+tpm2" /run/gelatinous-live/repart.d/*-copy.conf && grep -qx "TPM2PCRs=7" /run/gelatinous-live/repart.d/*-copy.conf'
+        ssh_vm '
+            set -euo pipefail
+            expected_pcr=7
+            if [[ -f /run/gelatinous-live/ventoy ]] || grep -qw gelatinous.live.pcr7-reenroll /proc/cmdline; then
+                expected_pcr=0
+            fi
+            grep -qx "Encrypt=key-file+tpm2" /run/gelatinous-live/repart.d/*-copy.conf
+            grep -qx "TPM2PCRs=${expected_pcr}" /run/gelatinous-live/repart.d/*-copy.conf
+        '
     else
         ssh_vm 'grep -qx "Encrypt=key-file" /run/gelatinous-live/repart.d/*-copy.conf && ! grep -q "^TPM2PCRs=" /run/gelatinous-live/repart.d/*-copy.conf'
     fi
@@ -832,7 +840,11 @@ if [[ "${SECURE_BOOT}" == "1" ]]; then
             [[ "$(systemctl is-active "${sock_unit}")" == "active" ]]
         done
         grep -qx "Encrypt=key-file+tpm2" /run/gelatinous-live/repart.d/*-copy.conf
-        grep -qx "TPM2PCRs=7" /run/gelatinous-live/repart.d/*-copy.conf
+        expected_pcr=7
+        if [[ -f /run/gelatinous-live/ventoy ]] || grep -qw gelatinous.live.pcr7-reenroll /proc/cmdline; then
+            expected_pcr=0
+        fi
+        grep -qx "TPM2PCRs=${expected_pcr}" /run/gelatinous-live/repart.d/*-copy.conf
         ! grep -q "^Encrypt=" /run/gelatinous-live/repart-unencrypted.d/*-copy.conf
     '
 else
@@ -1098,6 +1110,25 @@ if [[ "${UNENCRYPTED}" == "0" ]]; then
         echo "ERROR: encrypted installed boot missing rd.luks.uuid or tpm2-device=auto" >&2
         exit 1
     }
+    if [[ "${SECURE_BOOT}" == "1" ]]; then
+        ssh_vm '
+            set -euo pipefail
+            test ! -e /etc/gelatinous/tpm2-reenroll-pcr7
+            src="$(findmnt -nvo SOURCE /sysroot)"
+            src="${src%%\[*}"
+            luks_dev="$(cryptsetup status "${src#/dev/mapper/}" | awk "/^[[:space:]]*device:/ {print \$2; exit}")"
+            python3 - "$(cryptsetup luksDump --dump-json-metadata "${luks_dev}")" <<'\''PY'\''
+import json, sys
+tokens = [t for t in (json.loads(sys.argv[1]).get("tokens") or {}).values() if t.get("type") == "systemd-tpm2"]
+pcrs = [t.get("tpm2-pcrs") for t in tokens]
+if pcrs != [[7]]:
+    sys.exit(f"ERROR: expected final TPM2 PCR 7 token only, got {pcrs}")
+PY
+        ' || {
+            echo "ERROR: installed LUKS2 TPM2 PCR 7 token check failed" >&2
+            exit 1
+        }
+    fi
 else
     ssh_vm '! grep -q "rd.luks" /proc/cmdline && ! test -s /etc/crypttab' || {
         echo "ERROR: unencrypted installed boot unexpectedly carries LUKS kargs or crypttab" >&2
