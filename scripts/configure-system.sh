@@ -56,6 +56,9 @@ required_enabled=(
     firewalld.service
     brew-setup.service
     uupd.timer
+    machines.target
+    systemd-mountfsd.socket
+    systemd-nsresourced.socket
 )
 if [[ "${FLAVOR}" == "gaming-nvidia" ]]; then
     required_enabled+=(
@@ -137,6 +140,11 @@ test -f /usr/share/selinux/packages/gelatinous-hummingbird-fixes.cil
 command -v hostname >/dev/null
 zenity --version >/dev/null
 ping -V >/dev/null
+machinectl --version >/dev/null
+tput -V >/dev/null
+openssl version >/dev/null
+test -x /usr/bin/time && /usr/bin/time --version >/dev/null
+printf '%s\n' 'Gelatinous-Test-Passw0rd!' | pwscore >/dev/null
 
 # Verify oo7 Secret Service, XDG Secret portal, PAM login helper, and CLI.
 for f in \

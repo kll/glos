@@ -197,16 +197,26 @@ for core in ("systemd", "glibc", "podman", "bootc"):
         if not hum_re.search(rel):
             sys.exit(f"ERROR: core package {pkg} has non-Hummingbird release '{rel}'")
 
-    nm_wifi_rels = subprocess.check_output(
-        ["rpm", "-q", "--qf", "%{RELEASE}\n", "NetworkManager-wifi"], text=True
+siblings = [
+    ("NetworkManager-wifi", "NetworkManager"),
+    ("systemd-container", "systemd"),
+    ("ncurses", "ncurses-libs"),
+    ("openssl", "openssl-libs"),
+    ("attr", "libattr"),
+    ("cracklib-dicts", "cracklib"),
+    ("avahi-tools", "avahi"),
+]
+for sub, parent in siblings:
+    sub_evrs = subprocess.check_output(
+        ["rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}\n", sub], text=True
     ).splitlines()
-    nm_rels = subprocess.check_output(
-        ["rpm", "-q", "--qf", "%{RELEASE}\n", "NetworkManager"], text=True
+    parent_evrs = subprocess.check_output(
+        ["rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}\n", parent], text=True
     ).splitlines()
-    if not nm_wifi_rels or any(not hum_re.search(r) for r in nm_wifi_rels) or nm_wifi_rels != nm_rels:
-        sys.exit(f"ERROR: NetworkManager-wifi release mismatch ({nm_wifi_rels} vs NetworkManager {nm_rels})")
+    if not sub_evrs or any(not hum_re.search(e) for e in sub_evrs) or sub_evrs != parent_evrs:
+        sys.exit(f"ERROR: {sub} EVR mismatch ({sub_evrs} vs {parent} {parent_evrs})")
 
-print(f"Contract check 2/6 OK: {hum_count} .hum* packages preserved (systemd/glibc/podman/bootc/NetworkManager-wifi verified).")
+print(f"Contract check 2/6 OK: {hum_count} .hum* packages preserved (core packages and {len(siblings)} Hummingbird sibling pairs verified).")
 PY
 
 # 3. Desktop, systemd, and tooling invariants.
@@ -235,6 +245,9 @@ required_enabled=(
     firewalld.service
     brew-setup.service
     uupd.timer
+    machines.target
+    systemd-mountfsd.socket
+    systemd-nsresourced.socket
 )
 if [[ "${FLAVOR}" == "gaming-nvidia" ]]; then
     required_enabled+=(
@@ -398,6 +411,30 @@ test -f /usr/lib/tmpfiles.d/gelatinous-gssproxy.conf
 command -v hostname >/dev/null
 zenity --version >/dev/null
 ping -V >/dev/null
+test -L /usr/lib/systemd/system/sockets.target.wants/systemd-machined.socket
+test -L /usr/lib/systemd/system/sockets.target.wants/systemd-importd.socket
+test -L /usr/lib/systemd/user/sockets.target.wants/systemd-machined.socket
+test -L /usr/lib/systemd/user/sockets.target.wants/systemd-importd.socket
+grep -qE '^Q[[:space:]]+/var/lib/machines[[:space:]]+0700([[:space:]]|$)' /usr/lib/tmpfiles.d/systemd-nspawn.conf
+test ! -e /var/lib/machines
+test -f /usr/share/bash-completion/completions/machinectl
+test -f /usr/share/zsh/site-functions/_machinectl
+machinectl --version >/dev/null
+systemd-nspawn --version >/dev/null
+systemd-dissect --version >/dev/null
+importctl --version >/dev/null
+portablectl --version >/dev/null
+TERM=xterm-256color clear >/dev/null
+tput -T xterm-256color cols >/dev/null
+openssl version >/dev/null
+test -x /usr/bin/time && /usr/bin/time --version >/dev/null
+for bin in getfattr setfattr avahi-browse avahi-resolve compsize ethtool bc tree mtr whois nc ncat parted; do
+    command -v "${bin}" >/dev/null || { echo "ERROR: missing CLI tool ${bin}" >&2; exit 1; }
+done
+mtr_packet="$(command -v mtr-packet)"
+getcap "${mtr_packet}" | grep -q 'cap_net_raw'
+compgen -G '/usr/share/cracklib/pw_dict.pwd*' >/dev/null
+printf '%s\n' 'Gelatinous-Test-Passw0rd!' | pwscore >/dev/null
 for f in \
     /usr/libexec/oo7-daemon \
     /usr/libexec/oo7-daemon-login \
@@ -501,6 +538,7 @@ check_ctx dir /var/home/someone user_home_dir_t
 check_ctx dir /var/home/linuxbrew user_home_dir_t
 check_ctx any /usr/bin/greetd xdm_exec_t
 check_ctx any /var/lib/cosmic-greeter xdm_var_lib_t
+check_ctx dir /var/lib/machines systemd_machined_var_lib_t
 # Drain the full list. With pipefail, grep -q can give semodule SIGPIPE (141).
 semodule -lfull | grep -E '^300[[:space:]]+gelatinous-hummingbird-fixes[[:space:]]+cil([[:space:]]|$)' >/dev/null
 

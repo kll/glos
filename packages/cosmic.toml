@@ -34,6 +34,9 @@ packages = [
 [desktop_plumbing]
 packages = [
     "glibc-all-langpacks",
+    # Hummingbird os-minimal ships cracklib/libpwquality without dictionaries (and weak deps are off),
+    # which causes non-root passwd/pwscore dictionary checks to fail.
+    "cracklib-dicts",
     "accountsservice",
     "power-profiles-daemon",
     "pipewire",
@@ -106,6 +109,8 @@ packages = [
     "flatpak",
     "flatpak-spawn",
     "distrobox",
+    # Ships machinectl, systemd-nspawn, systemd-dissect, importctl, portablectl, and machined/mountfsd/nsresourced units.
+    "systemd-container",
     "gvfs",
     "gvfs-mtp",
     "gvfs-afc",
@@ -133,6 +138,8 @@ packages = [
 # Note: Hummingbird os-minimal ships shadow-utils (passwd) and podman.
 
 [cli_tools]
+# ncurses, openssl, attr, and avahi-tools are listed explicitly because Hummingbird
+# os-minimal ships only their -libs/base halves and weak deps are disabled.
 packages = [
     "fastfetch",
     "hostname",
@@ -159,6 +166,19 @@ packages = [
     "smartmontools",
     "nvme-cli",
     "lsof",
+    "ncurses",
+    "openssl",
+    "attr",
+    "avahi-tools",
+    "compsize",
+    "ethtool",
+    "bc",
+    "time",
+    "tree",
+    "mtr",
+    "whois",
+    "nmap-ncat",
+    "parted",
 ]
 
 [browser]

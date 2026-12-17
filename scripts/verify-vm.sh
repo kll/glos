@@ -345,7 +345,7 @@ fi
 ssh_vm 'bootc status'
 
 echo "=== 3. Checking cosmic-greeter, resolved, avahi, printing, zram, oomd, firewalld, uupd, brew, flatpak, and firmware ==="
-for unit in cosmic-greeter.service cosmic-greeter-daemon.service accounts-daemon.service power-profiles-daemon.service systemd-resolved.service NetworkManager.service avahi-daemon.service cups.socket cups-browsed.service systemd-oomd.service fwupd-refresh.timer firewalld.service uupd.timer; do
+for unit in cosmic-greeter.service cosmic-greeter-daemon.service accounts-daemon.service power-profiles-daemon.service systemd-resolved.service NetworkManager.service avahi-daemon.service cups.socket cups-browsed.service systemd-oomd.service fwupd-refresh.timer firewalld.service uupd.timer machines.target systemd-machined.socket systemd-mountfsd.socket systemd-nsresourced.socket; do
     active="$(ssh_vm "systemctl is-active ${unit}" || true)"
     echo "  ${unit}: ${active}"
     # cups-browsed exits successfully when the distro disables all discovery.
@@ -750,6 +750,56 @@ container_check="$(ssh_vm 'su - cosmic -c "export XDG_RUNTIME_DIR=/run/user/1000
 echo "${container_check}"
 grep -qx 'rootless=true' <<<"${container_check}" || {
     echo "ERROR: expected rootless podman info to report rootless=true" >&2
+    exit 1
+}
+
+ssh_vm 'machinectl list --no-pager >/dev/null && machinectl list-images --no-pager >/dev/null' || {
+    echo "ERROR: machinectl failed" >&2
+    exit 1
+}
+ssh_vm 'systemctl is-active systemd-machined.service >/dev/null' || {
+    echo "ERROR: systemd-machined.service did not activate cleanly" >&2
+    exit 1
+}
+ssh_vm 'test -d /var/lib/machines && test "$(stat -c %a /var/lib/machines)" = "700" && ls -dZ /var/lib/machines | grep -q ":systemd_machined_var_lib_t:"' || {
+    echo "ERROR: /var/lib/machines missing or unexpected mode/SELinux context" >&2
+    ssh_vm 'ls -ldZ /var/lib/machines 2>&1 || true' >&2
+    exit 1
+}
+ssh_vm 'getent passwd 4000000 >/dev/null || true; userdbctl user >/dev/null' || {
+    echo "ERROR: userdbctl user lookup failed" >&2
+    exit 1
+}
+ssh_vm '! systemctl is-failed --quiet systemd-nsresourced.service' || {
+    echo "ERROR: systemd-nsresourced.service failed" >&2
+    exit 1
+}
+nsr_errs="$(ssh_vm 'journalctl -b -u systemd-nsresourced.service -p err --no-pager --output=cat || true')"
+if [[ -n "${nsr_errs}" ]]; then
+    echo "ERROR: systemd-nsresourced.service logged errors:" >&2
+    echo "${nsr_errs}" >&2
+    exit 1
+fi
+ssh_vm 'su - cosmic -c "export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; machinectl --user list --no-pager >/dev/null"' || {
+    echo "ERROR: user-level machinectl --user list failed" >&2
+    exit 1
+}
+user_failed="$(ssh_vm 'systemctl --machine=cosmic@.host --user --failed --no-legend || true')"
+if [[ -n "${user_failed}" ]]; then
+    echo "ERROR: failed user units for cosmic:" >&2
+    echo "${user_failed}" >&2
+    exit 1
+fi
+ssh_vm 'su - cosmic -c "mtr -n -r -c1 127.0.0.1 >/dev/null"' || {
+    echo "ERROR: mtr failed as non-root user cosmic" >&2
+    exit 1
+}
+ssh_vm 'su - cosmic -c "printf '\''%s\n'\'' '\''Gelatinous-Test-Passw0rd!'\'' | pwscore >/dev/null"' || {
+    echo "ERROR: pwscore failed as non-root user cosmic" >&2
+    exit 1
+}
+ssh_vm 'su - cosmic -c "TERM=xterm-256color clear >/dev/null && tput -T xterm-256color cols >/dev/null && openssl version >/dev/null && /usr/bin/time --version >/dev/null"' || {
+    echo "ERROR: core CLI checks (clear/tput/openssl/time) failed as cosmic" >&2
     exit 1
 }
 
