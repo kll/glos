@@ -113,6 +113,7 @@ rpm -V bootc
 # Ensure greetd runtime, LUKS guard, OEM handoff, and TPM2 re-enroll helper scripts are executable and provision
 # system users (including cosmic-initial-setup) before bootc container lint.
 chmod 0755 /usr/libexec/gelatinous-apple-cinema-bind
+chmod 0755 /usr/libexec/gelatinous-via-backlight
 chmod 0755 /usr/libexec/gelatinous-greetd-config /usr/libexec/gelatinous-luks-guard /usr/libexec/gelatinous-oem-handoff /usr/libexec/gelatinous-tpm2-reenroll
 systemd-sysusers
 

@@ -1,0 +1,32 @@
+[Unit]
+Description=VIA keyboard backlight on %i
+BindsTo=dev-%i.device
+After=dev-%i.device systemd-modules-load.service
+Before=upower.service display-manager.service
+StartLimitBurst=3
+StartLimitIntervalSec=30
+
+[Service]
+Type=notify
+ExecCondition=/usr/bin/python3 -I /usr/libexec/gelatinous-via-backlight %i --candidate
+ExecStart=/usr/bin/python3 -I /usr/libexec/gelatinous-via-backlight %i
+TimeoutStartSec=9
+Restart=on-failure
+RestartSec=2
+DevicePolicy=closed
+DeviceAllow=/dev/uleds rw
+DeviceAllow=/dev/%i rw
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service

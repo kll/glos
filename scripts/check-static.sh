@@ -5,6 +5,10 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 
 bash tests/backlight/apple.sh
+python3 -B tests/backlight/test_via.py
+if command -v udevadm >/dev/null && udevadm verify --help >/dev/null 2>&1; then
+    udevadm verify system_files/common/usr/lib/udev/rules.d/*backlight.rules system_files/common/usr/lib/udev/rules.d/*cinema.rules
+fi
 shopt -s nullglob
 scripts=(
     scripts/*.sh
@@ -20,9 +24,13 @@ if [[ ${#scripts[@]} -eq 0 ]]; then
 fi
 
 for script in "${scripts[@]}"; do
-    bash -n "${script}"
+    if head -1 "$script" | grep -q python3; then
+        python3 -B -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$script"
+    else
+        bash -n "$script"
+    fi
 done
-echo "bash -n passed for ${#scripts[@]} script(s)."
+echo "Syntax checks passed for ${#scripts[@]} script(s)."
 
 python3 -m py_compile scripts/secure-boot/*.py iso/raw/medium.py iso/raw/test_medium.py
 python3 -m unittest discover -s iso/raw -p 'test_*.py'

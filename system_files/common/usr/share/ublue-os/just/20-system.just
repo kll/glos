@@ -111,4 +111,17 @@ backlight-info:
     done
     modinfo appledisplay >/dev/null || echo "Missing appledisplay"
     systemctl show gelatinous-apple-cinema-bind.service -p Result -p LoadState
+    echo "Keyboard backlights"
+    modinfo uleds >/dev/null || echo "Missing uleds"
+    for b in /sys/class/leds/*kbd_backlight*; do
+        echo "${b##*/} $(cat "$b/brightness")/$(cat "$b/max_brightness")"
+    done
+    for h in /sys/class/hidraw/*; do
+        [[ $(od -An -tx1 -N7 "$h/device/report_descriptor" 2>/dev/null | tr -d " ") == 0660ff0961a101 ]] || continue
+        id=$(sed -n 's/^HID_ID=0003:0000\(....\):0000\(....\)$/\1:\2/p' "$h/device/uevent")
+        [[ -n $id ]] || continue
+        unit="gelatinous-via-backlight@${h##*/}.service"
+        echo "${h##*/} $id $(systemctl show "$unit" -p ActiveState -p Result -p StatusText --value | xargs)"
+    done
+    busctl --timeout=2s --auto-start=no call org.freedesktop.UPower /org/freedesktop/UPower org.freedesktop.UPower EnumerateKbdBacklights || echo "UPower enumeration unavailable"
     exit 0

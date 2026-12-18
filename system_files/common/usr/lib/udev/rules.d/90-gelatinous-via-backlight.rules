@@ -1,0 +1,2 @@
+# Binary report validation happens in the service, before opening hidraw.
+SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", ATTRS{bInterfaceClass}=="03", ATTRS{bInterfaceSubClass}=="00", ATTRS{bInterfaceProtocol}=="00", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gelatinous-via-backlight@%k.service"
