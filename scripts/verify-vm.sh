@@ -309,6 +309,38 @@ if [[ "${ssh_ready}" != "1" ]]; then
 fi
 echo "SSH connected."
 
+# Optional snapshot-only test. Both images must enable SSH for VM diagnostics.
+if [[ -n "${UPDATE_IMAGE:-}" ]]; then
+    echo "Testing staged deployment of ${UPDATE_IMAGE}..."
+    old_boot=$(ssh_vm 'cat /proc/sys/kernel/random/boot_id')
+    old_digest=$(ssh_vm 'bootc status --json | jq -er .status.booted.image.imageDigest')
+    podman save --format oci-archive "$UPDATE_IMAGE" | \
+        ssh -i "$SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null -p "$SSH_PORT" root@127.0.0.1 \
+            'cat > /var/tmp/update.oci'
+    ssh_vm 'bootc switch --transport oci-archive /var/tmp/update.oci'
+    staged=$(ssh_vm 'bootc status --json | jq -er .status.staged.image.imageDigest')
+    echo "Staged $staged over $old_digest"
+    [[ "$staged" != "$old_digest" ]]
+    ssh_vm 'systemctl is-active bootc-finalize-staged.service && systemctl show bootc-finalize-staged.service -p After --value | grep -w tmp.mount'
+    ssh_vm 'systemctl reboot --no-block' || true
+    for _ in $(seq 1 120); do
+        new_boot=$(ssh_vm 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null || true)
+        if [[ -n "$new_boot" && "$new_boot" != "$old_boot" ]]; then
+            break
+        fi
+        sleep 2
+    done
+    [[ -n "$new_boot" && "$new_boot" != "$old_boot" ]]
+    [[ "$(ssh_vm 'bootc status --json | jq -er .status.booted.image.imageDigest')" == "$staged" ]]
+    ssh_vm 'journalctl -b -1 -u bootc-finalize-staged.service -u tmp.mount -o cat' | \
+        awk '{ print }
+             /bootc-finalize-staged.service: Deactivated successfully/ { done_ok=1 }
+             /Unmounting tmp.mount/ { ordered=done_ok }
+             END { exit !ordered }'
+    echo "Booted staged digest $staged"
+fi
+
 echo "=== 1. Waiting for systemd boot completion ==="
 sys_state="$(ssh_vm 'systemctl is-system-running --wait 2>/dev/null || systemctl is-system-running || true')"
 echo "System state: ${sys_state}"

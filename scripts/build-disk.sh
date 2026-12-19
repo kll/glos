@@ -7,6 +7,7 @@ OUT_DIR="${OUT_DIR:-${REPO_ROOT}/output}"
 DISK_SIZE="${DISK_SIZE:-20G}"
 FILESYSTEM="${FILESYSTEM:-btrfs}"
 ROOTFUL="${ROOTFUL:-0}"
+COMPOSEFS_BACKEND="${COMPOSEFS_BACKEND:-0}"
 VM_SERIAL_KARG="${VM_SERIAL_KARG:-1}"
 INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-45m}"
 INSTALL_VM_RAM="${INSTALL_VM_RAM:-4G}"
@@ -73,6 +74,9 @@ if [[ "${ROOTFUL}" == "1" ]]; then
         --generic-image
         --target-imgref "${TARGET_IMGREF}"
     )
+    if [[ "${COMPOSEFS_BACKEND}" == "1" ]]; then
+        bootc_args+=(--composefs-backend)
+    fi
     if [[ "${VM_SERIAL_KARG}" == "1" ]]; then
         bootc_args+=(--karg=console=ttyS0,115200n8)
     fi
@@ -185,6 +189,7 @@ podman rm -f "${CID}" >/dev/null
 CID=""
 
 {
+    printf 'COMPOSEFS_BACKEND=%q\n' "${COMPOSEFS_BACKEND}"
     printf 'TARGET_IMGREF=%q\n' "${TARGET_IMGREF}"
     printf 'FILESYSTEM=%q\n' "${FILESYSTEM}"
     printf 'INJECT_SSH_KEY=%q\n' "${INJECT_SSH_KEY}"
@@ -230,6 +235,9 @@ bootc_args=(
     --wipe
     --generic-image
 )
+if [[ "${COMPOSEFS_BACKEND}" == "1" ]]; then
+    bootc_args+=(--composefs-backend)
+fi
 if [[ "${VM_SERIAL_KARG}" == "1" ]]; then
     bootc_args+=(--karg=console=ttyS0,115200n8)
 fi

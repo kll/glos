@@ -4,6 +4,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 
+grep -Fxq 'RequiresMountsFor=/tmp' system_files/common/usr/lib/systemd/system/bootc-finalize-staged.service.d/90-keep-tmp.conf
+
 bash tests/backlight/apple.sh
 python3 -B tests/backlight/test_via.py
 if command -v udevadm >/dev/null && udevadm verify --help >/dev/null 2>&1; then
