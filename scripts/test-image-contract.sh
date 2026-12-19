@@ -240,6 +240,8 @@ for sub, parent in siblings:
 print(f"Contract check 2/6 OK: {hum_count} .hum* packages preserved (core packages and {len(siblings)} Hummingbird sibling pairs verified).")
 PY
 
+grep -Fxq 'RequiresMountsFor=/tmp' /usr/lib/systemd/system/bootc-finalize-staged.service.d/90-keep-tmp.conf
+
 # 3. Desktop, systemd, and tooling invariants.
 required_enabled=(
     cosmic-greeter.service
@@ -1051,6 +1053,7 @@ fi
 
 bootc container lint --fatal-warnings
 # Unit verification creates /run/systemd state in this disposable container.
+systemd-analyze verify --man=no bootc-finalize-staged.service tmp.mount
 systemd-analyze verify gelatinous-apple-cinema-bind.service gelatinous-via-backlight@hidraw0.service
 echo "Contract check 6/6 OK: repo/pubkey hygiene, /boot & /etc/machine-id cleanup, and bootc lint passed."
 EOF

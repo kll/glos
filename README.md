@@ -29,6 +29,31 @@ cosign verify "ghcr.io/kll/glos/${FLAVOR}@${DIGEST}" \
   --certificate-identity "https://github.com/kll/glos/.github/workflows/build.yml@refs/heads/main"
 ```
 
+### First update from an affected composefs installation
+
+The running deployment finalizes the update during shutdown. If
+`systemctl show bootc-finalize-staged.service -p After` lacks `tmp.mount`
+and your system uses `tmp.mount`, apply this runtime fix before the first
+upgrade to a fixed image. Follow the Secure Boot instructions above first.
+
+```bash
+sudo systemctl edit --runtime --drop-in=90-keep-tmp.conf --stdin bootc-finalize-staged.service <<'EOF'
+[Unit]
+RequiresMountsFor=/tmp
+EOF
+systemctl show bootc-finalize-staged.service -p After
+sudo bootc status
+```
+
+Confirm `tmp.mount` appears before proceeding. If no update is staged, run
+`sudo bootc upgrade`. Check `sudo bootc status` for the intended staged
+version and digest before rebooting normally. After reboot, compare the
+booted digest with that staged digest and inspect
+`sudo journalctl -b -1 -u bootc-finalize-staged.service -u tmp.mount`.
+The service should stop successfully before unmounting begins. The runtime
+file disappears on reboot. Check `systemctl cat bootc-finalize-staged.service`
+for the vendor drop-in before relying on subsequent updates.
+
 ### Prerelease Branch Builds (Hardware Testing Before Merging)
 
 To publish signed prerelease test tags from a PR/feature branch without touching `:latest`, dispatch the workflow against that branch (`workflow_dispatch` on a non-`main` branch pushes `:test-<slug>` and `:test-<slug>-sha-<short>`):
@@ -153,6 +178,11 @@ OUT_DIR=output/gaming-nvidia ./scripts/build-disk.sh localhost/gelatinous-gaming
 SECURE_BOOT=1 ./scripts/verify-vm.sh --flavor work output/work/bootable.raw
 ./scripts/verify-vm.sh --flavor gaming output/gaming/bootable.raw
 ./scripts/verify-vm.sh --flavor gaming-nvidia output/gaming-nvidia/bootable.raw
+
+# Optional staged update in a disposable snapshot. Use a distinct SSH-enabled
+# build of the same flavor. Allow room for the OCI archive on the guest disk.
+COMPOSEFS_BACKEND=1 DISK_SIZE=32G OUT_DIR=output/update ./scripts/build-disk.sh localhost/gelatinous-work:vm-test
+UPDATE_IMAGE=localhost/gelatinous-work:vm-test-next ./scripts/verify-vm.sh --flavor work output/update/bootable.raw
 
 # 5. Build and verify ADR-0001 live install media & Ventoy-compatible ISO (TPM2 + Secure Boot + cosmic-initial-setup)
 ./iso/raw/build-installer-image.sh work dev
