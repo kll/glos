@@ -1,0 +1,13 @@
+[Unit]
+Description=Re-apply pre-login OEM Tailscale operator until first Tailscale login
+ConditionKernelCommandLine=!gelatinous.live
+ConditionPathExists=/var/lib/tailscale/gelatinous-oem-operator
+After=tailscaled.service
+PartOf=tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gelatinous-tailscale-operator
+
+[Install]
+WantedBy=tailscaled.service

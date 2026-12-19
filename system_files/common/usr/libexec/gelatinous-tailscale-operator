@@ -1,0 +1,38 @@
+#!/usr/bin/bash
+# Re-apply OEM Tailscale operator across reboots while tailscaled.state is
+# empty (tailscale 1.102.5 does not persist OperatorUser before first login).
+# Once a real profile exists, remove the sentinel so later operator changes
+# or revocations are always respected.
+set -euo pipefail
+
+SENTINEL="/var/lib/tailscale/gelatinous-oem-operator"
+STATE="/var/lib/tailscale/tailscaled.state"
+
+[[ -f "${SENTINEL}" && ! -L "${SENTINEL}" ]] || exit 0
+systemctl is-active --quiet tailscaled.service || exit 0
+
+if [[ -s "${STATE}" ]]; then
+    compact="$(tr -d '[:space:]' <"${STATE}" || true)"
+    if [[ -n "${compact}" && "${compact}" != "{}" ]]; then
+        rm -f "${SENTINEL}"
+        exit 0
+    fi
+fi
+
+op_user="$(tr -d '\r\n' <"${SENTINEL}")"
+if [[ -z "${op_user}" ]] || ! id "${op_user}" >/dev/null 2>&1; then
+    rm -f "${SENTINEL}"
+    exit 0
+fi
+
+for _ in $(seq 1 40); do
+    if [[ -S /run/tailscale/tailscaled.sock ]] \
+        && /usr/bin/tailscale --socket=/run/tailscale/tailscaled.sock set --operator="${op_user}" >/dev/null 2>&1; then
+        echo "gelatinous-tailscale-operator: applied pre-login Tailscale operator '${op_user}'"
+        exit 0
+    fi
+    sleep 0.25
+done
+
+echo "WARNING: gelatinous-tailscale-operator: failed to apply pre-login Tailscale operator '${op_user}'" >&2
+exit 0

@@ -1,7 +1,7 @@
 [Unit]
 Description=Transfer COSMIC OEM initial setup settings to newly created user
 ConditionKernelCommandLine=!gelatinous.live
-After=accounts-daemon.service
+After=accounts-daemon.service tailscaled.service
 
 [Service]
 Type=oneshot
