@@ -6,3 +6,6 @@ enable wireplumber.service
 enable xdg-user-dirs.service
 enable oo7-daemon.service
 enable p11-kit-server.socket
+# Configured per-user via freedesktop autostart in gelatinous-oem-handoff to avoid
+# upstream default.target races (tailscale/tailscale#20311) and non-operator sessions.
+disable tailscale-systray.service

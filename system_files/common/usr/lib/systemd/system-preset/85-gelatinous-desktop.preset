@@ -19,6 +19,8 @@ enable ModemManager.service
 enable systemd-resolved.service
 # wpa_supplicant.service is D-Bus-activated on demand via fi.w1.wpa_supplicant1.service
 enable NetworkManager.service
+enable tailscaled.service
+enable gelatinous-tailscale-operator.service
 enable avahi-daemon.socket
 enable avahi-daemon.service
 

@@ -28,7 +28,7 @@ if [[ ! -f "${DONE_MARKER}" ]]; then
     exit 0
 fi
 
-user="" uid="" gid="" home_dir="" real_home=""
+user="" uid="" gid="" home_dir="" real_home="" strict_admin=0
 fb_user="" fb_uid="" fb_gid="" fb_real_home="" fb_pw_hash="" fb_in_wheel=0
 for _ in $(seq 1 60); do
     fb_user="" fb_uid="" fb_gid="" fb_real_home="" fb_pw_hash="" fb_in_wheel=0
@@ -47,6 +47,7 @@ for _ in $(seq 1 60); do
                 uid="${cand_uid}"
                 gid="${cand_gid}"
                 real_home="${cand_real_home}"
+                strict_admin=1
                 break
             fi
             fb_user="${cand_user}"
@@ -118,3 +119,79 @@ fi
 if [[ "${sub_changed}" == "1" ]]; then
     restorecon /etc/subuid /etc/subgid 2>/dev/null || true
 fi
+
+# Configure Tailscale operator privileges and systray autostart for a positively
+# verified OEM admin user. Best-effort so optional Tailscale issues never block
+# or loop core OEM handoff.
+# Use freedesktop autostart rather than tailscale-systray.service (which upstream ties to
+# default.target and races graphical session startup: tailscale/tailscale#20311).
+configure_tailscale_oem() {
+    [[ -x /usr/bin/tailscale ]] || return 0
+
+    if [[ "${strict_admin}" != "1" ]]; then
+        echo "WARNING: gelatinous-oem-handoff: skipping Tailscale operator/systray setup for fallback user ${user} (run 'ujust tailscale enable' after login)" >&2
+        return 0
+    fi
+
+    local ts_state
+    ts_state="$(systemctl is-enabled tailscaled.service 2>/dev/null || true)"
+    if [[ "${ts_state}" == "disabled" || "${ts_state}" == "masked" || "${ts_state}" == "masked-runtime" ]]; then
+        echo "WARNING: gelatinous-oem-handoff: tailscaled.service is ${ts_state}; skipping Tailscale operator/systray setup for ${user}" >&2
+        return 0
+    fi
+
+    # Retry the real API call (not just socket existence) with a bounded timeout.
+    local op_ok=0
+    for _ in $(seq 1 40); do
+        if [[ -S /run/tailscale/tailscaled.sock ]] \
+            && /usr/bin/tailscale --socket=/run/tailscale/tailscaled.sock set --operator="${user}" >/dev/null 2>&1; then
+            op_ok=1
+            break
+        fi
+        sleep 0.25
+    done
+    if [[ "${op_ok}" != "1" ]]; then
+        echo "WARNING: gelatinous-oem-handoff: failed to set Tailscale operator for ${user} (run 'ujust tailscale enable' after login)" >&2
+        return 0
+    fi
+
+    # tailscale 1.102.5 does not persist OperatorUser to tailscaled.state before first login;
+    # record a root-only sentinel so gelatinous-tailscale-operator.service re-applies it on reboot.
+    local ts_state_file="/var/lib/tailscale/tailscaled.state"
+    local ts_compact=""
+    if [[ -s "${ts_state_file}" ]]; then
+        ts_compact="$(tr -d '[:space:]' <"${ts_state_file}" || true)"
+    fi
+    if [[ -z "${ts_compact}" || "${ts_compact}" == "{}" ]]; then
+        install -d -m 0700 /var/lib/tailscale
+        printf '%s\n' "${user}" > /var/lib/tailscale/gelatinous-oem-operator
+        chmod 0600 /var/lib/tailscale/gelatinous-oem-operator
+        restorecon /var/lib/tailscale/gelatinous-oem-operator 2>/dev/null || true
+    fi
+
+    # Drop privileges before creating or writing inside the user's home directory.
+    local autostart_dir="${real_home}/.config/autostart"
+    local systray_desktop="${autostart_dir}/tailscale-systray.desktop"
+    if [[ ! -e "${systray_desktop}" && ! -L "${systray_desktop}" ]]; then
+        # Pre-create autostart dir and verify the file exists: tailscale 1.102.5 can create
+        # ~/.config without +x and still exit 0 when mkdir autostart fails.
+        if ! setpriv --reuid="${uid}" --regid="${gid}" --clear-groups \
+            env HOME="${real_home}" XDG_CONFIG_HOME="${real_home}/.config" \
+            /usr/bin/bash -c '
+                set -euo pipefail
+                mkdir -p "$1"
+                /usr/bin/tailscale configure systray --enable-startup=freedesktop
+                test -f "$2"
+            ' _ "${autostart_dir}" "${systray_desktop}"; then
+            echo "WARNING: gelatinous-oem-handoff: failed to install Tailscale systray autostart for ${user} (run 'ujust tailscale systray-on' after login)" >&2
+            return 0
+        fi
+        if [[ -d "${autostart_dir}" && ! -L "${autostart_dir}" ]]; then
+            restorecon -RF "${autostart_dir}" 2>/dev/null || true
+        fi
+    fi
+
+    echo "gelatinous-oem-handoff: configured Tailscale operator and systray autostart for ${user}"
+}
+
+configure_tailscale_oem
