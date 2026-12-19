@@ -45,6 +45,8 @@ required_enabled=(
     ModemManager.service
     systemd-resolved.service
     NetworkManager.service
+    tailscaled.service
+    gelatinous-tailscale-operator.service
     avahi-daemon.socket
     avahi-daemon.service
     cups.socket
@@ -114,7 +116,7 @@ rpm -V bootc
 # system users (including cosmic-initial-setup) before bootc container lint.
 chmod 0755 /usr/libexec/gelatinous-apple-cinema-bind
 chmod 0755 /usr/libexec/gelatinous-via-backlight
-chmod 0755 /usr/libexec/gelatinous-greetd-config /usr/libexec/gelatinous-luks-guard /usr/libexec/gelatinous-oem-handoff /usr/libexec/gelatinous-tpm2-reenroll
+chmod 0755 /usr/libexec/gelatinous-greetd-config /usr/libexec/gelatinous-luks-guard /usr/libexec/gelatinous-oem-handoff /usr/libexec/gelatinous-tailscale-operator /usr/libexec/gelatinous-tpm2-reenroll
 systemd-sysusers
 
 initial_setup_uid="$(id -u cosmic-initial-setup)"
@@ -190,6 +192,8 @@ command -v pkcs11-tool >/dev/null
 playerctl --version >/dev/null
 update-crypto-policies --show >/dev/null
 command -v nmtui >/dev/null
+command -v tailscaled >/dev/null
+tailscale version >/dev/null
 
 # Verify oo7 Secret Service, XDG Secret portal, PAM login helper, and CLI.
 for f in \
@@ -237,6 +241,9 @@ command -v mokutil >/dev/null
 test -s /usr/share/ublue-os/etc/pki/akmods/certs/akmods-ublue.der
 ujust --list | grep -qE '(^|[[:space:]])enroll-secure-boot-key([[:space:]]|$)'
 ujust toggle-updates cancel
+ujust --list | grep -qE '(^|[[:space:]])tailscale([[:space:]]|$)'
+ujust tailscale cancel
+ujust tailscale status >/dev/null
 
 # Make zsh the default login shell for newly created users across all flavors.
 test -x /usr/bin/zsh
@@ -396,6 +403,10 @@ for rel in "${required_user_links[@]}"; do
         exit 1
     fi
 done
+if [[ "$(systemctl --global is-enabled tailscale-systray.service 2>/dev/null || true)" == "enabled" ]]; then
+    echo "ERROR: tailscale-systray.service must not be globally enabled" >&2
+    exit 1
+fi
 
 # Verify EFI boot chain under /usr/lib/efi (shim and package-owned GRUB must share EFI vendor).
 mapfile -t shims < <(find /usr/lib/efi -mindepth 5 -maxdepth 5 -path '/usr/lib/efi/*/*/EFI/*/shimx64.efi' | sort)

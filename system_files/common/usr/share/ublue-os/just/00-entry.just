@@ -7,4 +7,5 @@ _default:
 
 import "/usr/share/ublue-os/just/10-update.just"
 import "/usr/share/ublue-os/just/20-system.just"
+import "/usr/share/ublue-os/just/30-tailscale.just"
 import? "/usr/share/ublue-os/just/60-custom.just"

@@ -257,6 +257,8 @@ required_enabled=(
     ModemManager.service
     systemd-resolved.service
     NetworkManager.service
+    tailscaled.service
+    gelatinous-tailscale-operator.service
     avahi-daemon.socket
     avahi-daemon.service
     cups.socket
@@ -346,6 +348,10 @@ for rel in "${required_user_links[@]}"; do
         exit 1
     fi
 done
+if [[ "$(systemctl --global is-enabled tailscale-systray.service 2>/dev/null || true)" == "enabled" ]]; then
+    echo "ERROR: tailscale-systray.service must not be globally enabled" >&2
+    exit 1
+fi
 
 test -f /usr/share/homebrew.tar.zst
 test ! -e /usr/lib/systemd/system-preset/01-homebrew.preset
@@ -391,6 +397,9 @@ fi
 command -v mokutil >/dev/null
 test -s /usr/share/ublue-os/etc/pki/akmods/certs/akmods-ublue.der
 ujust --list | grep -qE '(^|[[:space:]])enroll-secure-boot-key([[:space:]]|$)'
+ujust --list | grep -qE '(^|[[:space:]])tailscale([[:space:]]|$)'
+ujust tailscale cancel
+ujust tailscale status >/dev/null
 python3 - <<'PY'
 import json, sys, tomllib
 with open("/etc/uupd/config.json", "r", encoding="utf-8") as f:
@@ -517,6 +526,8 @@ command -v pkcs11-tool >/dev/null
 playerctl --version >/dev/null
 update-crypto-policies --show >/dev/null
 command -v nmtui >/dev/null
+command -v tailscaled >/dev/null
+tailscale version >/dev/null
 command -v lvm >/dev/null
 lvm help >/dev/null
 
@@ -565,6 +576,8 @@ test -f /usr/share/pixmaps/system-logo-white.png
 test -f /usr/share/pixmaps/faces/pop-robot.png
 test -f /usr/share/plymouth/themes/spinner/watermark.png
 grep -q '/run/cosmic-initial-setup/.config/cosmic/com.system76.CosmicComp/v1/autotile' /usr/lib/tmpfiles.d/gelatinous-cosmic-initial-setup.conf
+grep -qF 'tailscale configure systray --enable-startup=freedesktop' /usr/libexec/gelatinous-oem-handoff
+grep -qE 'tailscale .*set --operator=' /usr/libexec/gelatinous-oem-handoff
 command -v wpa_supplicant >/dev/null
 command -v iw >/dev/null
 test -f /usr/share/dbus-1/system-services/fi.w1.wpa_supplicant1.service

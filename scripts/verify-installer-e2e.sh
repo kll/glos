@@ -1445,8 +1445,14 @@ ssh_vm '
     test -f /var/home/cosmic/.config/cosmic-initial-setup-done
     [[ "$(ls -Z /var/home/cosmic/.config/cosmic-initial-setup-done | awk "{print \$1}")" == *":config_home_t:"* ]]
     [[ "$(ls -Z /var/lib/AccountsService/users/cosmic | awk "{print \$1}")" == *":accountsd_var_lib_t:"* ]]
+    systemctl is-enabled --quiet tailscaled.service
+    systemctl is-active --quiet tailscaled.service
+    test -f /var/home/cosmic/.config/autostart/tailscale-systray.desktop
+    [[ "$(stat -c "%u:%g" /var/home/cosmic/.config/autostart/tailscale-systray.desktop)" == "1000:1000" ]]
+    [[ "$(ls -Z /var/home/cosmic/.config/autostart/tailscale-systray.desktop | awk "{print \$1}")" == *":config_home_t:"* ]]
+    [[ "$(tailscale --socket=/run/tailscale/tailscaled.sock debug prefs | python3 -c "import json, sys; print(json.load(sys.stdin).get(\"OperatorUser\", \"\"))")" == "cosmic" ]]
 ' || {
-    echo "ERROR: OEM-created user cosmic failed UID/wheel/timezone/handoff/SELinux checks" >&2
+    echo "ERROR: OEM-created user cosmic failed UID/wheel/timezone/handoff/SELinux/Tailscale checks" >&2
     exit 1
 }
 sleep 3
@@ -1481,6 +1487,32 @@ sleep 4
 ssh_vm '! pgrep -f "[/]usr/bin/cosmic-initial-setup" >/dev/null' || {
     echo "ERROR: cosmic-initial-setup unexpectedly running inside logged-in user session" >&2
     ssh_vm 'pgrep -af "[c]osmic-initial-setup"' >&2 || true
+    exit 1
+}
+ts_tray_ok=0
+for _ in $(seq 1 15); do
+    if ssh_vm 'pgrep -u cosmic -f "(^|/)[t]ailscale systray( |$)" >/dev/null'; then
+        ts_tray_ok=1
+        break
+    fi
+    sleep 1
+done
+[[ "${ts_tray_ok}" == "1" ]] || {
+    echo "ERROR: tailscale systray did not auto-start inside cosmic user session" >&2
+    ssh_vm 'ls -la /var/home/cosmic/.config/autostart; journalctl -b --no-pager | grep -i tailscale | tail -n 40' >&2 || true
+    exit 1
+}
+ts_sni_ok=0
+for _ in $(seq 1 15); do
+    if ssh_vm 'su - cosmic -c "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus busctl --user get-property org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems" | grep -q "StatusNotifierItem"'; then
+        ts_sni_ok=1
+        break
+    fi
+    sleep 1
+done
+[[ "${ts_sni_ok}" == "1" ]] || {
+    echo "ERROR: tailscale systray did not register with org.kde.StatusNotifierWatcher" >&2
+    ssh_vm 'journalctl -b --no-pager | grep -iE "tailscale|statusnotifier" | tail -n 40' >&2 || true
     exit 1
 }
 ppm_to_png_and_check "${WORK_DIR}/screenshots/04-installed-desktop.ppm" "${WORK_DIR}/screenshots/04-installed-desktop.png" "04-installed-desktop"
@@ -1524,6 +1556,18 @@ ssh_vm '
     su - cosmic -c "google-chrome-stable --headless --disable-gpu --no-first-run --dump-dom about:blank 2>/dev/null" | grep -i "<html" >/dev/null
     flatpak remotes --system --columns=name | grep -qx flathub
     su - cosmic -c "export XDG_RUNTIME_DIR=/run/user/1000; podman info --format \"rootless={{.Host.Security.Rootless}}\"" | grep -qx "rootless=true"
+    ts_status="$(su - cosmic -c "export XDG_RUNTIME_DIR=/run/user/1000; ujust tailscale status")"
+    echo "${ts_status}"
+    grep -qx "tailscaled.service: enabled=yes, active=yes" <<<"${ts_status}"
+    grep -qx "tailscale operator: cosmic" <<<"${ts_status}"
+    grep -qx "tailscale systray:  autostart=yes, running=yes" <<<"${ts_status}"
+    su - cosmic -c "export XDG_RUNTIME_DIR=/run/user/1000; ujust tailscale systray-off"
+    test ! -e /var/home/cosmic/.config/autostart/tailscale-systray.desktop
+    systemctl is-active --quiet tailscaled.service
+    ! pgrep -u cosmic -f "(^|/)[t]ailscale systray( |$)" >/dev/null
+    su - cosmic -c "export XDG_RUNTIME_DIR=/run/user/1000; ujust tailscale systray-on"
+    test -f /var/home/cosmic/.config/autostart/tailscale-systray.desktop
+    [[ "$(tailscale --socket=/run/tailscale/tailscaled.sock debug prefs | python3 -c "import json, sys; print(json.load(sys.stdin).get(\"OperatorUser\", \"\"))")" == "cosmic" ]]
 '
 check_no_avc_denials "stage2-post-login"
 # Opt-in paired VM test. Both local images need sshd and the same MOK.
@@ -1658,6 +1702,11 @@ PY
     done
     ssh_vm 'pgrep -u cosmic-greeter -x cosmic-greeter >/dev/null && ! pgrep -f "[/]usr/bin/cosmic-initial-setup" >/dev/null' || {
         echo "ERROR: expected cosmic-greeter (and NOT cosmic-initial-setup) on Stage 3 boot" >&2
+        exit 1
+    }
+    ssh_vm '[[ "$(tailscale --socket=/run/tailscale/tailscaled.sock debug prefs | python3 -c "import json, sys; print(json.load(sys.stdin).get(\"OperatorUser\", \"\"))")" == "cosmic" ]]' || {
+        echo "ERROR: pre-login Tailscale operator did not persist across reboot into Stage 3" >&2
+        ssh_vm 'systemctl status gelatinous-tailscale-operator.service --no-pager; ls -la /var/lib/tailscale; tailscale --socket=/run/tailscale/tailscaled.sock debug prefs' >&2 || true
         exit 1
     }
     echo "Powering off Stage 3 recovery VM..."

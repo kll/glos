@@ -131,6 +131,7 @@ packages = [
     "NetworkManager-openconnect",
     "NetworkManager-l2tp",
     "wireguard-tools",
+    "tailscale",
     "wpa_supplicant",
     "wireless-regdb",
     "iw",
