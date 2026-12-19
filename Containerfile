@@ -48,6 +48,12 @@ COPY --from=oo7-builder /out/usr/ /usr/
 # Layer 4: Apply shared desktop presets, kargs override, locale, tmpfiles, Flathub remote, uupd units, ujust recipes, brew profile overrides, and dracut config.
 COPY system_files/common/ /
 
+# Append image-wide COSMIC floating-window exceptions (e.g. Bitwarden extension popout)
+# to cosmic-comp's shipped tiling_exception_defaults so updates preserve upstream defaults
+# and users can still override rules via tiling_exception_custom.
+RUN --mount=type=bind,source=scripts/configure-cosmic-tiling-exceptions.sh,target=/tmp/configure-cosmic-tiling-exceptions.sh,ro \
+    /tmp/configure-cosmic-tiling-exceptions.sh
+
 # ------------------------------------------------------------------------------
 # Flavor 1: work (signed Hummingbird/Fedora kernel + Secure Boot + hardening)
 # Kept ahead of gaming/akmods stages so `podman build --target work` never pulls gaming images.

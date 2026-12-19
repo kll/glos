@@ -389,4 +389,82 @@ finally:
     shutil.rmtree(tmp, ignore_errors=True)
 PY
 
+python3 - "${REPO_ROOT}/scripts/configure-cosmic-tiling-exceptions.sh" <<'PY'
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+script = sys.argv[1]
+ext_id = "nngceckbapebfimnlniiiahkandclblb"
+expected_appid = rf"^(chrome|chromium|chromium-browser|brave|msedge|vivaldi|opera)-{ext_id}-.*$"
+expected_rule = f'(appid: "{expected_appid}", titles: [".*"]),'
+tmp = Path(tempfile.mkdtemp(prefix="gelatinous-tiling-test-")).resolve()
+try:
+    def run_case(name: str, initial: str, expect_ok: bool = True) -> str:
+        f = tmp / f"{name}.ron"
+        f.write_text(initial, encoding="utf-8")
+        res = subprocess.run([script, str(f)], capture_output=True, text=True)
+        if expect_ok and res.returncode != 0:
+            sys.exit(f"ERROR: {name} failed unexpectedly: {res.stderr}")
+        if not expect_ok and res.returncode == 0:
+            sys.exit(f"ERROR: {name} unexpectedly succeeded")
+        return f.read_text(encoding="utf-8")
+
+    # 1. Trailing comma present (current cosmic-comp format).
+    out = run_case(
+        "with_comma",
+        '[\n\t(appid: "com.system76.CosmicFilesDialog", titles: [".*"]),\n]\n',
+    )
+    assert out.count(ext_id) == 1 and expected_rule in out
+    assert 'com.system76.CosmicFilesDialog' in out
+    assert out.rstrip().endswith("]")
+
+    # 2. Idempotency: running again leaves file unchanged.
+    again = subprocess.run([script, str(tmp / "with_comma.ron")], capture_output=True, text=True)
+    assert again.returncode == 0
+    assert (tmp / "with_comma.ron").read_text(encoding="utf-8") == out
+
+    # 3. Missing trailing comma on last entry (with trailing comment).
+    out_nc = run_case(
+        "no_comma",
+        '[\n\t(appid: "foo", titles: [".*"]) // trailing comment\n]\n',
+    )
+    assert '(appid: "foo", titles: [".*"]), // trailing comment' in out_nc
+    assert expected_rule in out_nc
+
+    # 4. Empty list.
+    out_empty = run_case("empty", "[]\n")
+    assert expected_rule in out_empty and out_empty.rstrip().endswith("]")
+
+    # 5. Malformed input fails loudly.
+    run_case("malformed", '(\n\tappid: "foo",\n)\n', expect_ok=False)
+
+    # 6. Verify the regex matches Chromium-family Bitwarden popouts and not unrelated apps.
+    pat = re.compile(expected_appid)
+    for appid in (
+        f"chrome-{ext_id}-Default",
+        f"chromium-{ext_id}-Profile_1",
+        f"chromium-browser-{ext_id}-Default",
+        f"brave-{ext_id}-Default",
+        f"msedge-{ext_id}-Default",
+        f"vivaldi-{ext_id}-Default",
+        f"opera-{ext_id}-Default",
+    ):
+        assert pat.match(appid), f"expected regex to match {appid}"
+    for non_match in (
+        "google-chrome",
+        "firefox",
+        f"chrome-otherextensionid-Default",
+        f"chrome-{ext_id}",
+    ):
+        assert not pat.match(non_match), f"expected regex NOT to match {non_match}"
+
+    print("configure-cosmic-tiling-exceptions.sh tests passed (6 cases).")
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
+PY
+
 echo "All static checks passed."

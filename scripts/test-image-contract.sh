@@ -430,6 +430,16 @@ if grep -qF '"org.mozilla.firefox"' /usr/share/cosmic/com.system76.CosmicAppList
     echo "ERROR: CosmicAppList favorites still references missing org.mozilla.firefox" >&2
     exit 1
 fi
+tiling_defaults="/usr/share/cosmic/com.system76.CosmicSettings.WindowRules/v1/tiling_exception_defaults"
+grep -qF '(appid: "^(chrome|chromium|chromium-browser|brave|msedge|vivaldi|opera)-nngceckbapebfimnlniiiahkandclblb-.*$", titles: [".*"]),' "${tiling_defaults}"
+grep -qF 'com.system76.CosmicFilesDialog' "${tiling_defaults}"
+grep -qF '"Steam"' "${tiling_defaults}"
+python3 - "${tiling_defaults}" <<'PY'
+import pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip()
+if not (text.startswith("[") and text.endswith("]")):
+    sys.exit(f"ERROR: {sys.argv[1]} must be a RON list enclosed in [...]")
+PY
 grep -qx 'MulticastDNS=resolve' /usr/lib/systemd/resolved.conf.d/10-gelatinous-mdns.conf
 grep -qx 'connection\.mdns=1' /usr/lib/NetworkManager/conf.d/10-gelatinous-mdns.conf
 grep -qx 'hostname-mode=none' /usr/lib/NetworkManager/conf.d/10-gelatinous-hostname.conf

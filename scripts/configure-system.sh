@@ -136,6 +136,7 @@ test -x /usr/lib/opt/google/chrome/google-chrome
 /usr/bin/google-chrome-stable --version >/dev/null
 test -f /usr/lib/tmpfiles.d/gelatinous-google-chrome.conf
 grep -qF '"google-chrome"' /usr/share/cosmic/com.system76.CosmicAppList/v1/favorites
+grep -qF '(appid: "^(chrome|chromium|chromium-browser|brave|msedge|vivaldi|opera)-nngceckbapebfimnlniiiahkandclblb-.*$", titles: [".*"]),' /usr/share/cosmic/com.system76.CosmicSettings.WindowRules/v1/tiling_exception_defaults
 test -f /usr/lib/systemd/resolved.conf.d/10-gelatinous-mdns.conf
 test -f /usr/lib/NetworkManager/conf.d/10-gelatinous-mdns.conf
 test -f /usr/lib/NetworkManager/conf.d/10-gelatinous-hostname.conf
