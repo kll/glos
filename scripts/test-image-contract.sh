@@ -399,7 +399,7 @@ test -s /usr/share/ublue-os/etc/pki/akmods/certs/akmods-ublue.der
 ujust --list | grep -qE '(^|[[:space:]])enroll-secure-boot-key([[:space:]]|$)'
 ujust --list | grep -qE '(^|[[:space:]])tailscale([[:space:]]|$)'
 ujust tailscale cancel
-ujust tailscale status >/dev/null
+ujust tailscale status | grep -qE '^tailscale state:[[:space:]]+[^[:space:]]+$'
 python3 - <<'PY'
 import json, sys, tomllib
 with open("/etc/uupd/config.json", "r", encoding="utf-8") as f:
