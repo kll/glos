@@ -1,11 +1,55 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+NVIDIA_DRIVER_VERSION="${NVIDIA_DRIVER_VERSION:?NVIDIA_DRIVER_VERSION must be set}"
+NVIDIA_RUN_SHA256="${NVIDIA_RUN_SHA256:?NVIDIA_RUN_SHA256 must be set}"
+
+fetch_nvidia_run() {
+    local dest_dir="$1"
+    local run_name="NVIDIA-Linux-x86_64-${NVIDIA_DRIVER_VERSION}.run"
+    local dest_path="${dest_dir}/${run_name}"
+    local tmp_path="${dest_path}.tmp.$$"
+    local url
+
+    mkdir -p "${dest_dir}"
+    if [[ -f "${dest_path}" ]] && echo "${NVIDIA_RUN_SHA256}  ${dest_path}" | sha256sum --check --status; then
+        echo "Using verified cached ${run_name} from ${dest_dir}"
+        return 0
+    fi
+
+    rm -f "${tmp_path}"
+    for base_url in \
+        "https://download.nvidia.com/XFree86/Linux-x86_64/${NVIDIA_DRIVER_VERSION}" \
+        "https://us.download.nvidia.com/XFree86/Linux-x86_64/${NVIDIA_DRIVER_VERSION}"; do
+        url="${base_url}/${run_name}"
+        echo "Fetching ${url}..."
+        if curl --retry 3 --retry-all-errors -fsSL "${url}" -o "${tmp_path}"; then
+            if echo "${NVIDIA_RUN_SHA256}  ${tmp_path}" | sha256sum --check --strict; then
+                chmod 0644 "${tmp_path}"
+                mv -f "${tmp_path}" "${dest_path}"
+                return 0
+            fi
+            echo "WARNING: checksum mismatch for ${url}; trying next mirror if available" >&2
+        else
+            echo "WARNING: failed to download ${url}; trying next mirror if available" >&2
+        fi
+        rm -f "${tmp_path}"
+    done
+
+    echo "ERROR: failed to download and verify ${run_name}" >&2
+    return 1
+}
+
+if [[ "${1:-}" == "--fetch-only" ]]; then
+    dest_dir="${2:?usage: install-nvidia.sh --fetch-only <cache-dir>}"
+    fetch_nvidia_run "${dest_dir}"
+    exit 0
+fi
+
 MANIFEST="${1:-/tmp/gaming-nvidia.toml}"
 AKMODS_KMODS_DIR="${AKMODS_KMODS_DIR:-/tmp/akmods-kmods}"
 NVIDIA_CACHE_DIR="${NVIDIA_CACHE_DIR:-/var/cache/gelatinous-nvidia}"
-NVIDIA_DRIVER_VERSION="${NVIDIA_DRIVER_VERSION:?NVIDIA_DRIVER_VERSION must be set}"
-NVIDIA_RUN_SHA256="${NVIDIA_RUN_SHA256:?NVIDIA_RUN_SHA256 must be set}"
+NVIDIA_PREFETCH_DIR="${NVIDIA_PREFETCH_DIR:-/tmp/nvidia-cache}"
 
 if [[ ! -s /usr/lib/gelatinous/ogc-kernel-release ]]; then
     echo "ERROR: /usr/lib/gelatinous/ogc-kernel-release is missing" >&2
@@ -66,12 +110,14 @@ done
 
 # 2. Fetch, verify, and run NVIDIA userspace installer cleanly (--no-kernel-module, --no-install-libglvnd,
 #    --compat32-libdir=lib/i386-linux-gnu, --no-systemd so exit status stays strict).
-mkdir -p "${NVIDIA_CACHE_DIR}"
 run_name="NVIDIA-Linux-x86_64-${NVIDIA_DRIVER_VERSION}.run"
-run_path="${NVIDIA_CACHE_DIR}/${run_name}"
-run_url="https://download.nvidia.com/XFree86/Linux-x86_64/${NVIDIA_DRIVER_VERSION}/${run_name}"
-if [[ ! -f "${run_path}" ]] || ! echo "${NVIDIA_RUN_SHA256}  ${run_path}" | sha256sum --check --status; then
-    curl --retry 3 --retry-all-errors -fsSL "${run_url}" -o "${run_path}"
+prefetch_path="${NVIDIA_PREFETCH_DIR}/${run_name}"
+if [[ -f "${prefetch_path}" ]] && echo "${NVIDIA_RUN_SHA256}  ${prefetch_path}" | sha256sum --check --status; then
+    echo "Using pre-cached ${run_name} from ${NVIDIA_PREFETCH_DIR}"
+    run_path="${prefetch_path}"
+else
+    fetch_nvidia_run "${NVIDIA_CACHE_DIR}"
+    run_path="${NVIDIA_CACHE_DIR}/${run_name}"
 fi
 echo "${NVIDIA_RUN_SHA256}  ${run_path}" | sha256sum --check --strict
 
@@ -138,7 +184,7 @@ if [[ -f /tmp/nvidia-source/LICENSE ]]; then
 fi
 
 rm -rf /tmp/nvidia-source /var/log/nvidia-installer.log*
-if ! mountpoint -q "${NVIDIA_CACHE_DIR}" 2>/dev/null; then
+if [[ "${run_path}" == "${NVIDIA_CACHE_DIR}/"* ]] && ! mountpoint -q "${NVIDIA_CACHE_DIR}" 2>/dev/null; then
     rm -f "${run_path}"
 fi
 

@@ -37,6 +37,9 @@ build_args=(
     --build-arg "SHA_HEAD=${SHA_HEAD}"
     --build-arg "IMAGE_CREATED=${IMAGE_CREATED}"
 )
+if [[ "${FLAVOR}" == "gaming-nvidia" && -n "${NVIDIA_CACHE_DIR:-}" && -d "${NVIDIA_CACHE_DIR}" ]]; then
+    build_args+=(--build-context "nvidia-cache=${NVIDIA_CACHE_DIR}")
+fi
 
 echo "Building ${REF} (FLAVOR=${FLAVOR}, ENABLE_SSHD=${ENABLE_SSHD}, VERSION=${VERSION}, SHA=${SHA_HEAD:0:12})..."
 
