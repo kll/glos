@@ -72,6 +72,10 @@ if ! diff -u /usr/lib/gelatinous/base-gpg-pubkeys "${keys_actual}" >&2; then
     exit 1
 fi
 rm -f "${keys_actual}"
+if [[ -e /etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale ]]; then
+    echo "ERROR: build-only /etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale leaked into image" >&2
+    exit 1
+fi
 if rpm -q gpg-pubkey 2>/dev/null | grep -qiE '^gpg-pubkey-(36f612dc|c95b321b|eb4c1bfd|2596a99e)'; then
     echo "ERROR: build-only Fedora, Google Chrome, NVIDIA, or Tailscale GPG pubkey leaked into rpmdb" >&2
     rpm -q gpg-pubkey >&2
