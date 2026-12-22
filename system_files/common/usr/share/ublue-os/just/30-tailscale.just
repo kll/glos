@@ -38,8 +38,49 @@ tailscale ACTION="prompt":
         fi
     }
 
+    BACKEND_STATE=""
+    query_backend_state() {
+        BACKEND_STATE=""
+        local status_json
+        if status_json="$(/usr/bin/tailscale --socket=/run/tailscale/tailscaled.sock status --json 2>/dev/null)"; then
+            BACKEND_STATE="$(python3 -c 'import json, sys; print(json.load(sys.stdin).get("BackendState", ""))' <<<"${status_json}" 2>/dev/null || true)"
+        fi
+    }
+
+    # tailscale 1.102.5 does not persist OperatorUser to tailscaled.state before first login.
+    # Mirror gelatinous-oem-handoff: write the root-only sentinel while tailscaled.state is
+    # empty so gelatinous-tailscale-operator.service re-applies it across reboots, and remove
+    # it once a real profile exists so future operator changes/revocations are respected.
+    sync_prelogin_operator_sentinel() {
+        local op_user="$1"
+        sudo /usr/bin/bash -euo pipefail -c '
+            op_user="$1"
+            sentinel="/var/lib/tailscale/gelatinous-oem-operator"
+            state="/var/lib/tailscale/tailscaled.state"
+            compact=""
+            if [[ -s "${state}" ]]; then
+                compact="$(tr -d "[:space:]" <"${state}" || true)"
+            fi
+            if [[ -z "${compact}" || "${compact}" == "{}" ]]; then
+                install -d -m 0700 /var/lib/tailscale
+                printf "%s\n" "${op_user}" > "${sentinel}"
+                chmod 0600 "${sentinel}"
+                restorecon "${sentinel}" 2>/dev/null || true
+                if [[ -f /usr/lib/systemd/system/gelatinous-tailscale-operator.service ]] \
+                    && ! systemctl is-enabled --quiet gelatinous-tailscale-operator.service 2>/dev/null; then
+                    if ! systemctl enable gelatinous-tailscale-operator.service >/dev/null 2>&1; then
+                        echo "WARNING: failed to enable gelatinous-tailscale-operator.service; pre-login Tailscale operator may not persist across reboots." >&2
+                    fi
+                fi
+            else
+                rm -f "${sentinel}"
+            fi
+        ' _ "${op_user}"
+    }
+
     print_status() {
         local op="unavailable (service inactive)"
+        local state="inactive"
         if [[ "${service_active}" == "yes" ]]; then
             query_operator
             if [[ "${OPERATOR_QUERY_OK}" == "1" ]]; then
@@ -47,6 +88,8 @@ tailscale ACTION="prompt":
             else
                 op="unknown (query failed)"
             fi
+            query_backend_state
+            state="${BACKEND_STATE:-unknown}"
         fi
         local tray_running="no"
         if pgrep -u "$(id -u)" -f '(^|/)[t]ailscale systray( |$)' >/dev/null 2>&1; then
@@ -55,6 +98,7 @@ tailscale ACTION="prompt":
         echo "tailscaled.service: enabled=${service_enabled}, active=${service_active}"
         echo "tailscale operator: ${op}"
         echo "tailscale systray:  autostart=${systray_autostart}, running=${tray_running}"
+        echo "tailscale state:    ${state}"
     }
 
     stop_systray_unit() {
@@ -121,7 +165,11 @@ tailscale ACTION="prompt":
             echo "ERROR: tailscaled local API at /run/tailscale/tailscaled.sock is not responding." >&2
             exit 1
         fi
+        query_backend_state
         if [[ "${OPERATOR_VALUE}" == "${current_user}" ]]; then
+            if [[ "${BACKEND_STATE}" == "NeedsLogin" || "${BACKEND_STATE}" == "NoState" ]]; then
+                sync_prelogin_operator_sentinel "${current_user}"
+            fi
             return 0
         fi
         if [[ -n "${OPERATOR_VALUE}" ]]; then
@@ -136,7 +184,7 @@ tailscale ACTION="prompt":
             fi
         fi
         sudo /usr/bin/tailscale --socket=/run/tailscale/tailscaled.sock set --operator="${current_user}"
-        sudo rm -f /var/lib/tailscale/gelatinous-oem-operator
+        sync_prelogin_operator_sentinel "${current_user}"
         OPERATOR_VALUE="${current_user}"
     }
 
@@ -164,7 +212,7 @@ tailscale ACTION="prompt":
             print_status
             echo ""
             options=()
-            if [[ "${service_enabled}" != "yes" || "${service_active}" != "yes" || "${OPERATOR_QUERY_OK}" != "1" || "${OPERATOR_VALUE}" != "${current_user}" ]]; then
+            if [[ "${service_enabled}" != "yes" || "${service_active}" != "yes" || "${OPERATOR_QUERY_OK}" != "1" || "${OPERATOR_VALUE}" != "${current_user}" || "${BACKEND_STATE}" == "NeedsLogin" || "${BACKEND_STATE}" == "NoState" ]]; then
                 options+=("Enable Tailscale (service + operator + systray)")
             fi
             if [[ "${systray_autostart}" != "yes" ]]; then
@@ -200,7 +248,29 @@ tailscale ACTION="prompt":
         enable)
             ensure_service_and_operator
             enable_systray
-            echo "Tailscale enabled (tailscaled.service active, operator=${OPERATOR_VALUE:-none})."
+            query_backend_state
+            echo "Tailscale enabled (tailscaled.service active, operator=${OPERATOR_VALUE:-none}, state=${BACKEND_STATE:-unknown})."
+            if [[ "${BACKEND_STATE}" == "NeedsLogin" || "${BACKEND_STATE}" == "NoState" ]]; then
+                if [[ "${OPERATOR_VALUE}" == "${current_user}" ]]; then
+                    if [[ -t 0 ]]; then
+                        if gum confirm "Tailscale is not logged in yet. Sign in now with 'tailscale up'?"; then
+                            /usr/bin/tailscale --socket=/run/tailscale/tailscaled.sock up
+                        else
+                            echo "To sign in later without sudo, run 'tailscale up' (not 'tailscale login') or click 'Log in' in the Tailscale tray icon."
+                        fi
+                    else
+                        echo "Note: Tailscale is not logged in yet. Run 'tailscale up' (not 'tailscale login') or use the Tailscale tray icon to sign in."
+                    fi
+                else
+                    echo "Note: Tailscale is not logged in yet. Current operator is '${OPERATOR_VALUE:-none}'; have '${OPERATOR_VALUE:-an administrator}' run 'tailscale up' (or run 'sudo tailscale up')."
+                fi
+            elif [[ "${BACKEND_STATE}" == "Stopped" ]]; then
+                if [[ "${OPERATOR_VALUE}" == "${current_user}" ]]; then
+                    echo "Note: Tailscale is logged in but disconnected. Run 'tailscale up' or connect from the Tailscale tray icon."
+                else
+                    echo "Note: Tailscale is logged in but disconnected. Current operator is '${OPERATOR_VALUE:-none}'; have '${OPERATOR_VALUE:-an administrator}' run 'tailscale up' (or run 'sudo tailscale up')."
+                fi
+            fi
             ;;
         systray-on)
             enable_systray
@@ -223,6 +293,6 @@ tailscale ACTION="prompt":
                 sudo systemctl disable --now tailscaled.service
             fi
             echo "Tailscale service and systray disabled."
-            echo 'To revoke operator access while the service is stopped, run: sudo systemctl start tailscaled.service && sudo tailscale set --operator="" && sudo systemctl disable --now tailscaled.service'
+            echo 'To revoke operator access while the service is stopped, run: sudo rm -f /var/lib/tailscale/gelatinous-oem-operator && sudo systemctl start tailscaled.service && sudo tailscale set --operator="" && sudo systemctl disable --now tailscaled.service'
             ;;
     esac
