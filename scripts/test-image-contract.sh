@@ -528,6 +528,23 @@ update-crypto-policies --show >/dev/null
 command -v nmtui >/dev/null
 command -v tailscaled >/dev/null
 tailscale version >/dev/null
+ts_ver="$(rpm -q --qf '%{VERSION}\n' tailscale)"
+ts_rel="$(rpm -q --qf '%{RELEASE}\n' tailscale)"
+if [[ "${ts_rel}" == *.fc[0-9]* ]]; then
+    echo "ERROR: tailscale must be installed from upstream pkgs.tailscale.com, got ${ts_ver}-${ts_rel}" >&2
+    exit 1
+fi
+python3 - "${ts_ver}" <<'PY'
+import sys
+
+def parse_ver(v: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in v.split("."))
+
+actual = parse_ver(sys.argv[1])
+minimum = (1, 106, 6)
+if actual < minimum:
+    sys.exit(f"ERROR: tailscale {sys.argv[1]} is older than minimum patched version 1.106.6")
+PY
 command -v lvm >/dev/null
 lvm help >/dev/null
 
@@ -1051,7 +1068,11 @@ if [[ "${repos}" != "hummingbird.repo" ]]; then
     echo "${repos}" >&2
     exit 1
 fi
-leaked_keys="$(rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep -iE '^gpg-pubkey-(36f612dc|c95b321b|eb4c1bfd)' || true)"
+if [[ -e /etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale ]]; then
+    echo "ERROR: build-only /etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale leaked into image" >&2
+    exit 1
+fi
+leaked_keys="$(rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep -iE '^gpg-pubkey-(36f612dc|c95b321b|eb4c1bfd|2596a99e)' || true)"
 if [[ -n "${leaked_keys}" ]]; then
     echo "ERROR: leaked build-only GPG pubkey(s) in rpmdb: ${leaked_keys}" >&2
     exit 1

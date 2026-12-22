@@ -182,7 +182,7 @@ mapfile -t new_keys < <(comm -13 "${keys_before_file}" <(rpm -qa --qf '%{NAME}-%
 if [[ ${#new_keys[@]} -gt 0 ]]; then
     rpm -e "${new_keys[@]}"
 fi
-mapfile -t fedora_keys < <(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep -E '^gpg-pubkey-(36f612dc|eb4c1bfd)' || true)
+mapfile -t fedora_keys < <(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep -E '^gpg-pubkey-(36f612dc|eb4c1bfd|2596a99e)' || true)
 if [[ ${#fedora_keys[@]} -gt 0 ]]; then
     rpm -e "${fedora_keys[@]}"
 fi
