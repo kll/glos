@@ -28,6 +28,8 @@ RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fed
     --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
     --mount=type=bind,source=packages/google-chrome.repo,target=/etc/yum.repos.d/google-chrome.repo,ro \
     --mount=type=bind,source=packages/RPM-GPG-KEY-google-chrome,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-google-chrome,ro \
+    --mount=type=bind,source=packages/tailscale.repo,target=/etc/yum.repos.d/tailscale.repo,ro \
+    --mount=type=bind,source=packages/RPM-GPG-KEY-tailscale,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale,ro \
     --mount=type=bind,source=packages/cosmic.toml,target=/tmp/cosmic.toml,ro \
     --mount=type=bind,source=scripts/install-packages.sh,target=/tmp/install-packages.sh,ro \
     --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
