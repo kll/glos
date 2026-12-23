@@ -235,6 +235,37 @@ jobs:
             echo "Free disk (${avail_gb:-unknown}G) >= 45G; skipping runner toolchain cleanup."
           fi
 
+      - name: Read pinned NVIDIA driver metadata
+        id: nvidia-meta
+        if: contains(format(' {0} ', needs.lint-static.outputs.flavors), ' gaming-nvidia ')
+        run: |
+          set -euo pipefail
+          nv_ver="$(sed -nE 's/^ARG[[:space:]]+NVIDIA_DRIVER_VERSION=([0-9]+\.[0-9]+(\.[0-9]+)?)$/\1/p' Containerfile | head -n1)"
+          nv_sha="$(sed -nE 's/^ARG[[:space:]]+NVIDIA_RUN_SHA256=([a-f0-9]{64})$/\1/p' Containerfile | head -n1)"
+          if [[ -z "${nv_ver}" || -z "${nv_sha}" ]]; then
+            echo "ERROR: failed to parse NVIDIA_DRIVER_VERSION/NVIDIA_RUN_SHA256 from Containerfile" >&2
+            exit 1
+          fi
+          {
+            echo "version=${nv_ver}"
+            echo "sha256=${nv_sha}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Pinned NVIDIA installer: ${nv_ver} (${nv_sha})"
+
+      - name: Cache NVIDIA userspace installer
+        if: contains(format(' {0} ', needs.lint-static.outputs.flavors), ' gaming-nvidia ')
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nvidia-cache
+          key: nvidia-run-${{ steps.nvidia-meta.outputs.version }}-${{ steps.nvidia-meta.outputs.sha256 }}
+
+      - name: Ensure NVIDIA userspace installer is cached
+        if: contains(format(' {0} ', needs.lint-static.outputs.flavors), ' gaming-nvidia ')
+        env:
+          NVIDIA_DRIVER_VERSION: ${{ steps.nvidia-meta.outputs.version }}
+          NVIDIA_RUN_SHA256: ${{ steps.nvidia-meta.outputs.sha256 }}
+        run: ./scripts/install-nvidia.sh --fetch-only "${RUNNER_TEMP}/nvidia-cache"
+
       - name: Build, test, and push images
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -251,8 +282,9 @@ jobs:
 
           STORAGE_DIR="/var/tmp/podman-storage"
           OUT_DIR="${RUNNER_TEMP}/ci-out"
+          NVIDIA_CACHE_HOST_DIR="${RUNNER_TEMP}/nvidia-cache"
           sudo mkdir -p "${STORAGE_DIR}"
-          mkdir -p "${OUT_DIR}"
+          mkdir -p "${OUT_DIR}" "${NVIDIA_CACHE_HOST_DIR}"
 
           # Run inside pinned Podman 6.2.1 container with host ext4 storage so shared layers stay cached across flavors.
           docker run --rm --privileged \
@@ -260,11 +292,13 @@ jobs:
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "${STORAGE_DIR}:/var/lib/containers" \
             -v "${OUT_DIR}:/ci-out" \
+            -v "${NVIDIA_CACHE_HOST_DIR}:/nvidia-cache:ro" \
             -e MOK_SIGNED=1 \
             -e CI=true \
             -e GITHUB_ACTIONS=true \
             -e CI_CONFIGURE_STORAGE=1 \
             -e CI_OUT_DIR=/ci-out \
+            -e NVIDIA_CACHE_DIR=/nvidia-cache \
             -e "PUBLISH_MODE=${PUBLISH_MODE}" \
             -e "PRERELEASE_SLUG=${PRERELEASE_SLUG}" \
             -e "IMAGE_REGISTRY=${IMAGE_REGISTRY}" \

@@ -169,12 +169,15 @@ LABEL containers.bootc=1
 # Flavor 3: gaming-nvidia (gaming + NVIDIA open modules, userspace, VA-API, container toolkit)
 # ------------------------------------------------------------------------------
 FROM ${AKMODS_NVIDIA_IMAGE} AS akmods-nvidia
+# Empty fallback stage overridden in CI via `--build-context nvidia-cache=<dir>` when actions/cache provides the .run installer.
+FROM scratch AS nvidia-cache
 
 FROM gaming-base AS gaming-nvidia
 
 ARG NVIDIA_DRIVER_VERSION=620.85.02
 ARG NVIDIA_RUN_SHA256=7e4d8a1e690ca3d4b9bd5650d19450b864ef970eb4d0a8b3a74dfcb84395e534
 RUN --mount=type=bind,from=akmods-nvidia,source=/rpms/kmods,target=/tmp/akmods-kmods,ro \
+    --mount=type=bind,from=nvidia-cache,source=/,target=/tmp/nvidia-cache,ro \
     --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
     --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
     --mount=type=bind,source=packages/nvidia-container.repo,target=/etc/yum.repos.d/nvidia-container.repo,ro \
