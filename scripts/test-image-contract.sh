@@ -196,6 +196,7 @@ grep -Fxq 'RequiresMountsFor=/tmp' /usr/lib/systemd/system/bootc-finalize-staged
 
 # 3. Desktop, systemd, and tooling invariants.
 required_enabled=(
+    gelatinous-migrate-f45-ids.service
     cosmic-greeter.service
     cosmic-greeter-daemon.service
     gelatinous-oem-handoff.path
@@ -367,6 +368,7 @@ PY
 
 test -x /usr/libexec/gelatinous-greetd-config
 test -x /usr/libexec/gelatinous-luks-guard
+test -x /usr/libexec/gelatinous-migrate-f45-ids
 test -x /usr/libexec/gelatinous-oem-handoff
 test -x /usr/libexec/gelatinous-tpm2-reenroll
 test -x /usr/bin/start-cosmic
@@ -1051,7 +1053,7 @@ fi
 
 bootc container lint --fatal-warnings
 # Unit verification creates /run/systemd state in this disposable container.
-systemd-analyze verify --man=no bootc-finalize-staged.service tmp.mount
+systemd-analyze verify --man=no bootc-finalize-staged.service tmp.mount gelatinous-migrate-f45-ids.service
 systemd-analyze verify gelatinous-apple-cinema-bind.service gelatinous-via-backlight@hidraw0.service
 echo "Contract check 6/6 OK: repo/pubkey hygiene, /boot & /etc/machine-id cleanup, and bootc lint passed."
 EOF

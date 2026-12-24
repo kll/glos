@@ -32,6 +32,7 @@ systemctl mask bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service
 
 # Verify system preset results.
 required_enabled=(
+    gelatinous-migrate-f45-ids.service
     cosmic-greeter.service
     cosmic-greeter-daemon.service
     gelatinous-oem-handoff.path
@@ -117,7 +118,7 @@ rpm -V --nomtime bootc
 # system users (including cosmic-initial-setup) before bootc container lint.
 chmod 0755 /usr/libexec/gelatinous-apple-cinema-bind
 chmod 0755 /usr/libexec/gelatinous-via-backlight
-chmod 0755 /usr/libexec/gelatinous-greetd-config /usr/libexec/gelatinous-luks-guard /usr/libexec/gelatinous-oem-handoff /usr/libexec/gelatinous-tailscale-operator /usr/libexec/gelatinous-tpm2-reenroll
+chmod 0755 /usr/libexec/gelatinous-greetd-config /usr/libexec/gelatinous-luks-guard /usr/libexec/gelatinous-migrate-f45-ids /usr/libexec/gelatinous-oem-handoff /usr/libexec/gelatinous-tailscale-operator /usr/libexec/gelatinous-tpm2-reenroll
 # fedora-bootc keeps static groups like video in /usr/lib/group (nss-altfiles),
 # so systemd-sysusers skips `m <user> video` unless video exists in /etc/group.
 if ! grep -q '^video:' /etc/group && grep -q '^video:' /usr/lib/group; then

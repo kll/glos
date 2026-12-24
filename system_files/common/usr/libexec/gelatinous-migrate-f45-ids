@@ -1,0 +1,406 @@
+#!/usr/bin/python3
+"""One-time system UID/GID migration from Fedora Hummingbird to Fedora 45 bootc.
+
+Hummingbird stored system accounts in /etc/{passwd,group} with different numeric
+IDs than Fedora 45's /usr/etc/{passwd,group} and /usr/lib/{passwd,group}
+(nss-altfiles). On an in-place bootc switch, the /etc merge preserves old
+Hummingbird entries, shadowing /usr/lib and creating numeric ID collisions with
+Fedora 45 accounts.
+
+This early-boot oneshot runs once before systemd-sysusers and daemons start:
+- Compares /etc/{passwd,group} against /usr/etc/{passwd,group} + /usr/lib/{passwd,group}.
+- Only touches system entries (0 < id < 1000); never alters root or human users (>= 1000).
+- Preserves supplemental group memberships (e.g., wheel, video, gamemode, tss).
+- Re-owns persistent /var and /etc entries in a single cycle-safe pass (skipping
+  user homes, container/flatpak/VM storage, and cross-device mounts).
+- Saves a backup under /var/lib/gelatinous/pre-f45-id-migration/ before mutating /etc.
+- Exits immediately and writes a sentinel on fresh Fedora 45 installs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SKIP_VAR_SUBTREES = frozenset(
+    {
+        "var/home",
+        "var/lib/containers",
+        "var/lib/flatpak",
+        "var/lib/docker",
+        "var/lib/incus",
+        "var/lib/machines",
+        "var/lib/libvirt",
+        "var/lib/gelatinous/pre-f45-id-migration",
+        "var/cache/containers",
+        "var/roothome",
+    }
+)
+
+
+def parse_passwd(path: Path) -> list[list[str]]:
+    if not path.is_file():
+        return []
+    rows: list[list[str]] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        if not raw or raw.startswith("#"):
+            continue
+        parts = raw.split(":")
+        if len(parts) >= 7:
+            rows.append(parts)
+    return rows
+
+
+def parse_group(path: Path) -> list[list[str]]:
+    if not path.is_file():
+        return []
+    rows: list[list[str]] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        if not raw or raw.startswith("#"):
+            continue
+        parts = raw.split(":")
+        if len(parts) >= 4:
+            rows.append(parts)
+    return rows
+
+
+def parse_shadow_like(path: Path) -> list[list[str]]:
+    if not path.is_file():
+        return []
+    rows: list[list[str]] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        if not raw or raw.startswith("#"):
+            continue
+        parts = raw.split(":")
+        if parts[0]:
+            rows.append(parts)
+    return rows
+
+
+def is_sys_id(val: int) -> bool:
+    return 0 < val < 1000
+
+
+def atomic_write_like(target: Path, content: str, default_mode: int) -> None:
+    orig_st = os.lstat(target) if target.exists() else None
+    mode = stat.S_IMODE(orig_st.st_mode) if orig_st else default_mode
+    selinux_ctx = None
+    if orig_st:
+        try:
+            selinux_ctx = os.getxattr(target, "security.selinux", follow_symlinks=False)
+        except OSError:
+            selinux_ctx = None
+
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp_path, mode)
+        if orig_st:
+            os.chown(tmp_path, orig_st.st_uid, orig_st.st_gid)
+        if selinux_ctx is not None:
+            try:
+                os.setxattr(tmp_path, "security.selinux", selinux_ctx, follow_symlinks=False)
+            except OSError:
+                pass
+        os.replace(tmp_path, target)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def chown_tree(
+    base: Path,
+    root: Path,
+    uid_map: dict[int, int],
+    gid_map: dict[int, int],
+    skip_rel_prefixes: frozenset[str],
+    dry_run: bool,
+) -> int:
+    if not base.exists() or base.is_symlink():
+        return 0
+    if not uid_map and not gid_map:
+        return 0
+
+    changed = 0
+    base_dev = os.lstat(base).st_dev
+    root_resolved = root.resolve()
+
+    def maybe_fix(path: Path, st: os.stat_result) -> None:
+        nonlocal changed
+        new_uid = uid_map.get(st.st_uid, st.st_uid)
+        new_gid = gid_map.get(st.st_gid, st.st_gid)
+        if new_uid == st.st_uid and new_gid == st.st_gid:
+            return
+        changed += 1
+        if dry_run:
+            return
+        os.lchown(path, new_uid, new_gid)
+        if stat.S_ISREG(st.st_mode) and (st.st_mode & (stat.S_ISUID | stat.S_ISGID)):
+            os.chmod(path, stat.S_IMODE(st.st_mode))
+
+    for dirpath, dirnames, filenames in os.walk(base, topdown=True, followlinks=False):
+        dpath = Path(dirpath)
+        try:
+            dst = os.lstat(dpath)
+        except OSError:
+            dirnames[:] = []
+            continue
+        if dst.st_dev != base_dev:
+            dirnames[:] = []
+            continue
+
+        rel_dir = os.path.relpath(dpath, root_resolved)
+        if rel_dir in skip_rel_prefixes:
+            dirnames[:] = []
+            continue
+
+        # Prune skipped subtrees and mountpoints before descending.
+        kept: list[str] = []
+        for dname in dirnames:
+            child = dpath / dname
+            rel_child = os.path.relpath(child, root_resolved)
+            if rel_child in skip_rel_prefixes:
+                continue
+            try:
+                cst = os.lstat(child)
+            except OSError:
+                continue
+            if stat.S_ISLNK(cst.st_mode):
+                maybe_fix(child, cst)
+                continue
+            if cst.st_dev != base_dev:
+                continue
+            kept.append(dname)
+        dirnames[:] = kept
+
+        maybe_fix(dpath, dst)
+        for fname in filenames:
+            fpath = dpath / fname
+            try:
+                fst = os.lstat(fpath)
+            except OSError:
+                continue
+            if fst.st_dev != base_dev:
+                continue
+            maybe_fix(fpath, fst)
+
+    return changed
+
+
+def migrate(root: Path, dry_run: bool) -> int:
+    etc = root / "etc"
+    usr_etc = root / "usr" / "etc"
+    usr_lib = root / "usr" / "lib"
+    sentinel = root / "var" / "lib" / "gelatinous" / "f45-id-migration-done"
+    backup_dir = root / "var" / "lib" / "gelatinous" / "pre-f45-id-migration"
+
+    if sentinel.exists():
+        return 0
+
+    for req in (etc / "passwd", etc / "group", usr_etc / "passwd", usr_etc / "group"):
+        if not req.is_file():
+            print(f"gelatinous-migrate-f45-ids: missing {req}; skipping migration", file=sys.stderr)
+            return 0
+
+    # Target maps: /usr/etc takes precedence over /usr/lib (matching files altfiles).
+    lib_pw_rows = parse_passwd(usr_lib / "passwd")
+    etc_pw_rows = parse_passwd(usr_etc / "passwd")
+    target_pw_lib = {r[0]: r for r in lib_pw_rows}
+    target_pw_etc = {r[0]: r for r in etc_pw_rows}
+    target_pw = {**target_pw_lib, **target_pw_etc}
+
+    lib_gr_rows = parse_group(usr_lib / "group")
+    etc_gr_rows = parse_group(usr_etc / "group")
+    target_gr_lib = {r[0]: r for r in lib_gr_rows}
+    target_gr_etc = {r[0]: r for r in etc_gr_rows}
+    target_gr = {**target_gr_lib, **target_gr_etc}
+
+    cur_pw_rows = parse_passwd(etc / "passwd")
+    cur_gr_rows = parse_group(etc / "group")
+    cur_sh_rows = parse_shadow_like(etc / "shadow")
+    cur_gsh_rows = parse_shadow_like(etc / "gshadow")
+
+    # Abort safely if any target system ID (0 < id < 1000) collides with a human account (>= 1000).
+    human_uids = {int(r[2]): r[0] for r in cur_pw_rows if 1000 <= int(r[2]) < 60000}
+    human_gids = {int(r[2]): r[0] for r in cur_gr_rows if 1000 <= int(r[2]) < 60000}
+    for name, row in target_pw.items():
+        uid = int(row[2])
+        if is_sys_id(uid) and uid in human_uids:
+            print(
+                f"ERROR: target system user {name} UID {uid} collides with {human_uids[uid]}",
+                file=sys.stderr,
+            )
+            return 1
+    for name, row in target_gr.items():
+        gid = int(row[2])
+        if is_sys_id(gid) and gid in human_gids:
+            print(
+                f"ERROR: target system group {name} GID {gid} collides with {human_gids[gid]}",
+                file=sys.stderr,
+            )
+            return 1
+
+    # Detect whether any Hummingbird-shifted or colliding /etc system entries exist.
+    lib_uids = {int(r[2]): r[0] for r in lib_pw_rows if is_sys_id(int(r[2]))}
+    lib_gids = {int(r[2]): r[0] for r in lib_gr_rows if is_sys_id(int(r[2]))}
+    etc_target_uids = {int(r[2]): r[0] for r in etc_pw_rows if is_sys_id(int(r[2]))}
+    etc_target_gids = {int(r[2]): r[0] for r in etc_gr_rows if is_sys_id(int(r[2]))}
+
+    uid_map: dict[int, int] = {}
+    gid_map: dict[int, int] = {}
+    drop_pw_names: set[str] = set()
+    drop_gr_names: set[str] = set()
+    new_pw_rows: list[list[str]] = []
+    new_gr_rows: list[list[str]] = []
+    etc_changed = False
+
+    # Build new /etc/passwd.
+    for row in cur_pw_rows:
+        name = row[0]
+        old_uid = int(row[2])
+        old_gid = int(row[3])
+        if not is_sys_id(old_uid):
+            new_pw_rows.append(row)
+            continue
+
+        if name in target_pw:
+            trow = target_pw[name]
+            new_uid = int(trow[2])
+            new_gid = int(trow[3])
+            if old_uid != new_uid:
+                uid_map[old_uid] = new_uid
+                etc_changed = True
+            if old_gid != new_gid:
+                gid_map[old_gid] = new_gid
+                etc_changed = True
+            if name in target_pw_lib and name not in target_pw_etc:
+                # Managed by nss-altfiles in /usr/lib/passwd; drop stale /etc shadow copy.
+                drop_pw_names.add(name)
+                etc_changed = True
+                continue
+            updated = list(row)
+            updated[2] = str(new_uid)
+            updated[3] = str(new_gid)
+            new_pw_rows.append(updated)
+            continue
+
+        # System user absent from target deployment: drop only if it is the removed
+        # Hummingbird systemd-imds account or its UID collides with Fedora 45's tables.
+        if name == "systemd-imds" or old_uid in lib_uids or old_uid in etc_target_uids:
+            drop_pw_names.add(name)
+            etc_changed = True
+            continue
+        new_pw_rows.append(row)
+
+    # Build new /etc/group, preserving supplemental members (e.g., wheel, video, gamemode).
+    for row in cur_gr_rows:
+        name = row[0]
+        old_gid = int(row[2])
+        members = row[3].strip()
+        if not is_sys_id(old_gid):
+            new_gr_rows.append(row)
+            continue
+
+        if name in target_gr:
+            trow = target_gr[name]
+            new_gid = int(trow[2])
+            if old_gid != new_gid:
+                gid_map[old_gid] = new_gid
+                etc_changed = True
+            if name in target_gr_lib and name not in target_gr_etc and not members:
+                drop_gr_names.add(name)
+                etc_changed = True
+                continue
+            updated = list(row)
+            updated[2] = str(new_gid)
+            new_gr_rows.append(updated)
+            continue
+
+        if name == "systemd-imds" or old_gid in lib_gids or old_gid in etc_target_gids:
+            drop_gr_names.add(name)
+            etc_changed = True
+            continue
+        new_gr_rows.append(row)
+
+    # Only run file migration and rewrite /etc if drift was actually detected.
+    if not etc_changed and not uid_map and not gid_map:
+        if not dry_run:
+            sentinel.parent.mkdir(parents=True, exist_ok=True)
+            sentinel.write_text("no-migration-needed\n", encoding="utf-8")
+        print("gelatinous-migrate-f45-ids: system UIDs/GIDs already aligned with Fedora 45.")
+        return 0
+
+    print(
+        f"gelatinous-migrate-f45-ids: migrating {len(uid_map)} UID(s), {len(gid_map)} GID(s), "
+        f"dropping {len(drop_pw_names)} passwd / {len(drop_gr_names)} group shadow entries"
+    )
+    if dry_run:
+        print(f"  uid_map={uid_map}")
+        print(f"  gid_map={gid_map}")
+        print(f"  drop_pw={sorted(drop_pw_names)}")
+        print(f"  drop_gr={sorted(drop_gr_names)}")
+
+    # Back up /etc account files before any mutation.
+    if not dry_run:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(backup_dir, 0o700)
+        for fname in ("passwd", "group", "shadow", "gshadow"):
+            src = etc / fname
+            dst = backup_dir / fname
+            if src.is_file() and not dst.exists():
+                shutil.copy2(src, dst)
+                os.chmod(dst, 0o600)
+
+    # Single-pass cycle-safe re-chown on persistent /var and /etc before writing new tables.
+    var_changed = chown_tree(root / "var", root, uid_map, gid_map, SKIP_VAR_SUBTREES, dry_run)
+    etc_files_changed = chown_tree(etc, root, uid_map, gid_map, frozenset(), dry_run)
+    print(f"gelatinous-migrate-f45-ids: updated ownership on {var_changed} /var and {etc_files_changed} /etc entries")
+
+    if dry_run:
+        return 0
+
+    new_sh_rows = [r for r in cur_sh_rows if r[0] not in drop_pw_names]
+    new_gsh_rows = [r for r in cur_gsh_rows if r[0] not in drop_gr_names]
+
+    atomic_write_like(etc / "passwd", "\n".join(":".join(r) for r in new_pw_rows) + "\n", 0o644)
+    atomic_write_like(etc / "group", "\n".join(":".join(r) for r in new_gr_rows) + "\n", 0o644)
+    if (etc / "shadow").is_file():
+        atomic_write_like(etc / "shadow", "\n".join(":".join(r) for r in new_sh_rows) + "\n", 0o000)
+    if (etc / "gshadow").is_file():
+        atomic_write_like(etc / "gshadow", "\n".join(":".join(r) for r in new_gsh_rows) + "\n", 0o000)
+
+    if root == Path("/") and shutil.which("restorecon"):
+        subprocess.run(
+            ["restorecon", "/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow"],
+            check=False,
+        )
+
+    sentinel.parent.mkdir(parents=True, exist_ok=True)
+    sentinel.write_text(
+        f"migrated uids={len(uid_map)} gids={len(gid_map)} var={var_changed} etc={etc_files_changed}\n",
+        encoding="utf-8",
+    )
+    print("gelatinous-migrate-f45-ids: migration complete.")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Migrate Hummingbird system UIDs/GIDs to Fedora 45.")
+    parser.add_argument("--root", type=Path, default=Path("/"), help="Root directory (default: /)")
+    parser.add_argument("--dry-run", action="store_true", help="Report planned changes without modifying files")
+    args = parser.parse_args()
+    return migrate(args.root, args.dry_run)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

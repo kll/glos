@@ -1,0 +1,18 @@
+[Unit]
+Description=Migrate legacy Hummingbird system UIDs/GIDs to Fedora 45
+DefaultDependencies=no
+# Ordered after local-fs.target (for writable /var) and before tmpfiles/daemons;
+# omit Before=systemd-sysusers.service to avoid a local-fs-pre.target ordering cycle.
+After=local-fs.target systemd-remount-fs.service
+Before=sysinit.target systemd-tmpfiles-setup.service dbus-broker.service polkit.service cosmic-greeter.service cosmic-greeter-daemon.service chronyd.service accounts-daemon.service colord.service avahi-daemon.service pcscd.service NetworkManager.service sshd.service
+Conflicts=shutdown.target
+ConditionPathExists=!/var/lib/gelatinous/f45-id-migration-done
+ConditionKernelCommandLine=!gelatinous.live
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gelatinous-migrate-f45-ids
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target
