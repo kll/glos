@@ -528,6 +528,7 @@ for f in \
     /usr/bin/oo7-cli \
     /usr/bin/git-credential-oo7 \
     /usr/share/xdg-desktop-portal/portals/oo7-portal.portal \
+    /usr/share/dbus-1/services/org.freedesktop.secrets.service \
     /usr/lib/systemd/user/dbus-org.freedesktop.secrets.service \
     /usr/lib/systemd/user/dbus-org.freedesktop.impl.portal.desktop.oo7.service \
     /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.oo7.service \

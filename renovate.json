@@ -56,7 +56,7 @@
       "enabled": false
     },
     {
-      "description": "Keep Fedora 45 base, Homebrew, and Bluefin common images digest-pinned and auto-merged daily once CI passes.",
+      "description": "Keep Fedora 45 base digest, Homebrew, and Bluefin common images digest-pinned and auto-merged daily once CI passes.",
       "matchManagers": [
         "dockerfile"
       ],
@@ -68,12 +68,34 @@
         "ghcr.io/ublue-os/brew",
         "ghcr.io/projectbluefin/common"
       ],
+      "matchUpdateTypes": [
+        "digest"
+      ],
       "groupName": "work base and helper images",
       "schedule": [
         "before 6am"
       ],
       "pinDigests": true,
       "automerge": true
+    },
+    {
+      "description": "Surface Fedora release-tag bumps (e.g. 45 -> 46) as a separate manual PR so fedora-bootc, fedora builder, and ogc akmods can be updated together.",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchFileNames": [
+        "Containerfile"
+      ],
+      "matchPackageNames": [
+        "quay.io/fedora/fedora-bootc"
+      ],
+      "matchUpdateTypes": [
+        "major",
+        "minor",
+        "patch"
+      ],
+      "pinDigests": true,
+      "automerge": false
     },
     {
       "description": "Auto-merge paired OGC and NVIDIA digest updates only after extraction, signing and driver compatibility checks pass.",

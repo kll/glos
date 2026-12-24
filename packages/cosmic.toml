@@ -37,8 +37,7 @@ packages = [
 [desktop_plumbing]
 packages = [
     "glibc-all-langpacks",
-    # Hummingbird os-minimal ships cracklib/libpwquality without dictionaries (and weak deps are off),
-    # which causes non-root passwd/pwscore dictionary checks to fail.
+    # Keep cracklib-dicts explicit because weak deps are disabled (needed for passwd/pwscore checks).
     "cracklib-dicts",
     # Runtime & compatibility shared libraries expected by prebuilt toolchains (e.g. mise node@lts / Python),
     # Homebrew bottles, AppImages, and Fedora Atomic desktops.

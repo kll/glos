@@ -1,8 +1,7 @@
 # Build-only Tailscale stable repository.
 # Bind-mounted exclusively during Containerfile package installation; never
-# shipped in the runtime image. priority=80 beats Fedora 44 (priority=90)
-# while keeping Hummingbird (priority=10) highest, and includepkgs restricts
-# this repo strictly to tailscale.
+# shipped in the runtime image. priority=80 beats Fedora (default priority=99),
+# and includepkgs restricts this repo strictly to tailscale.
 # Verified via signed repomd.xml (repo_gpgcheck=1) and RPM signatures (gpgcheck=1)
 # against the vendored Tailscale Inc. key
 # (fingerprint 2596 A99E AAB3 3821 893C 0A79 458C A832 957F 5868).

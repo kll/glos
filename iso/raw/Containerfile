@@ -67,7 +67,7 @@ RUN dnf -y install --setopt=install_weak_deps=False \
     ln -s /run/gelatinous-live/repart.d /out/usr/lib/gnome-setup/definitions && \
     echo "${GS_REF}" > /out/usr/share/gelatinous/gnome-setup/SOURCE_REF
 
-# Extract signed grub2-efi-x64-cdboot (gcdx64.efi + unicode.pf2) from Fedora 44 without
+# Extract signed grub2-efi-x64-cdboot (gcdx64.efi + unicode.pf2) from Fedora 45 without
 # installing it into the OS rpmdb so the published OS image stays unchanged.
 FROM ${BUILDER_IMAGE} AS cdboot
 RUN set -euo pipefail; \
