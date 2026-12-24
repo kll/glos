@@ -1,32 +1,18 @@
-ARG BASE_IMAGE=quay.io/hummingbird-community/os-minimal:latest@sha256:0f17dddc57f595382400329d7d0dfccce32bad9aed710ff90ee11a6dbce81992
+ARG BASE_IMAGE=quay.io/fedora/fedora-bootc:45@sha256:7e2f11b6594020e7af7f4f3dd81009bb150704183aacd8fb37eba15a1f847c16
 ARG BREW_IMAGE=ghcr.io/ublue-os/brew:latest@sha256:f125ff47eccf26582d808605a6ec432e9c26fd1a98f1f45658fcd29e683abd4b
 ARG COMMON_IMAGE=ghcr.io/projectbluefin/common:latest@sha256:f27d431f29f66575bbccdeb4846c0c349bc68256dc6d0dac80e6ad5b2809becd
-ARG AKMODS_IMAGE=ghcr.io/ublue-os/akmods:ogc-44@sha256:de891d0bd1c3cc1dc339c8909ee0ec9e578ab7d892d1350bf7405458611e9298
-ARG AKMODS_NVIDIA_IMAGE=ghcr.io/ublue-os/akmods-nvidia-open:ogc-44@sha256:82cd466841bc5e50164f82fabd3e86214cda234d83fe54a665a87eab0475fac7
+ARG AKMODS_IMAGE=ghcr.io/ublue-os/akmods:ogc-45@sha256:27bc19b35a8a3fade6302d8d7429c73022070387a7b694eb1cc695eaf355b5df
+ARG AKMODS_NVIDIA_IMAGE=ghcr.io/ublue-os/akmods-nvidia-open:ogc-45@sha256:df32ff50f559239b09b46512b9b93a385e1546875ec02e58344d83431c511898
 
 FROM ${BREW_IMAGE} AS brew
 FROM ${COMMON_IMAGE} AS common
 
-# Build oo7 Secret Service daemon, XDG Secret portal, PAM login helper, and CLI
-# against BASE_IMAGE (Fedora 44 only ships oo7-cli 0.4.3; daemon/portal/PAM landed in F45).
-FROM ${BASE_IMAGE} AS oo7-builder
-ARG OO7_REPO=https://github.com/linux-credentials/oo7.git
-ARG OO7_VERSION=0.7.3
-ARG OO7_REF=5cbd7a60afd8bd73063b98e553d908205cdc14a2
-RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
-    --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
-    --mount=type=bind,source=scripts/build-oo7.sh,target=/tmp/build-oo7.sh,ro \
-    --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
-    --mount=type=cache,id=gelatinous-cargo,target=/root/.cargo/registry,sharing=locked \
-    /tmp/build-oo7.sh /out
-
 FROM ${BASE_IMAGE} AS base
 
-# Layer 1: Install common COSMIC + greetd + firmware + desktop plumbing from Hummingbird + build-only Fedora 44 repos.
-# Fedora repo, GPG key, and RPM cache are mounted so none enter committed image layers.
-RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
-    --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
-    --mount=type=bind,source=packages/google-chrome.repo,target=/etc/yum.repos.d/google-chrome.repo,ro \
+# Layer 1: Install common COSMIC + greetd + oo7 + firewalld + firmware + desktop plumbing from Fedora 45
+# plus build-only third-party repos (Google Chrome, Tailscale). Repo configs, GPG keys, and RPM cache are
+# bind-mounted so none enter committed image layers.
+RUN --mount=type=bind,source=packages/google-chrome.repo,target=/etc/yum.repos.d/google-chrome.repo,ro \
     --mount=type=bind,source=packages/RPM-GPG-KEY-google-chrome,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-google-chrome,ro \
     --mount=type=bind,source=packages/tailscale.repo,target=/etc/yum.repos.d/tailscale.repo,ro \
     --mount=type=bind,source=packages/RPM-GPG-KEY-tailscale,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale,ro \
@@ -43,9 +29,8 @@ RUN --mount=type=bind,from=common,source=/system_files/shared,target=/tmp/common
     --mount=type=bind,source=scripts/stage-base.sh,target=/tmp/stage-base.sh,ro \
     /tmp/stage-base.sh
 
-# Layer 3: Prebuilt Homebrew distribution (01-homebrew.preset is removed in configure-system.sh) and oo7 Secret Service stack.
+# Layer 3: Prebuilt Homebrew distribution (01-homebrew.preset is removed in configure-system.sh).
 COPY --from=brew /system_files /
-COPY --from=oo7-builder /out/usr/ /usr/
 
 # Layer 4: Apply shared desktop presets, kargs override, locale, tmpfiles, Flathub remote, uupd units, ujust recipes, brew profile overrides, and dracut config.
 COPY system_files/common/ /
@@ -57,7 +42,7 @@ RUN --mount=type=bind,source=scripts/configure-cosmic-tiling-exceptions.sh,targe
     /tmp/configure-cosmic-tiling-exceptions.sh
 
 # ------------------------------------------------------------------------------
-# Flavor 1: work (signed Hummingbird/Fedora kernel + Secure Boot + hardening)
+# Flavor 1: work (signed Fedora kernel + Secure Boot + hardening)
 # Kept ahead of gaming/akmods stages so `podman build --target work` never pulls gaming images.
 # ------------------------------------------------------------------------------
 FROM base AS work
@@ -87,7 +72,7 @@ RUN --mount=type=bind,source=scripts/configure-branding.sh,target=/tmp/configure
     bootc container lint --fatal-warnings
 
 LABEL org.opencontainers.image.title="Gelatinous OS (COSMIC Work)"
-LABEL org.opencontainers.image.description="Hardened COSMIC desktop bootc image on Fedora Hummingbird"
+LABEL org.opencontainers.image.description="Hardened COSMIC desktop bootc image on Fedora 45"
 LABEL org.opencontainers.image.source="https://github.com/kll/glos"
 LABEL org.opencontainers.image.version="${VERSION}"
 LABEL org.opencontainers.image.revision="${SHA_HEAD}"
@@ -103,24 +88,20 @@ FROM ${AKMODS_IMAGE} AS akmods
 FROM ${BASE_IMAGE} AS steam-runtime-i686
 ARG STEAM_DEB_VERSION=1.0.0.87
 ARG STEAM_DEB_SHA256=765aba9a0ed339a50226ceb614fcc9879a991ba184098bc8de920efb12c714a4
-RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
-    --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
-    --mount=type=bind,source=packages/gaming.toml,target=/tmp/gaming.toml,ro \
+RUN --mount=type=bind,source=packages/gaming.toml,target=/tmp/gaming.toml,ro \
     --mount=type=bind,source=scripts/stage-steam-i686.sh,target=/tmp/stage-steam-i686.sh,ro \
     --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
     /tmp/stage-steam-i686.sh /tmp/gaming.toml /out
 
 FROM base AS gaming-base
 
-# Swap Fedora/Hummingbird kernel for prebuilt OGC kernel RPMs from ublue-os/akmods.
+# Swap Fedora kernel for prebuilt OGC kernel RPMs from ublue-os/akmods.
 RUN --mount=type=bind,from=akmods,source=/kernel-rpms,target=/tmp/kernel-rpms,ro \
     --mount=type=bind,source=scripts/install-ogc-kernel.sh,target=/tmp/install-ogc-kernel.sh,ro \
     /tmp/install-ogc-kernel.sh
 
-# Install x86_64 gaming tools and controller rules from Fedora 44.
-RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
-    --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
-    --mount=type=bind,source=packages/gaming.toml,target=/tmp/gaming.toml,ro \
+# Install x86_64 gaming tools and controller rules from Fedora 45.
+RUN --mount=type=bind,source=packages/gaming.toml,target=/tmp/gaming.toml,ro \
     --mount=type=bind,source=scripts/install-packages.sh,target=/tmp/install-packages.sh,ro \
     --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
     /tmp/install-packages.sh /tmp/gaming.toml gaming
@@ -178,8 +159,6 @@ ARG NVIDIA_DRIVER_VERSION=620.85.02
 ARG NVIDIA_RUN_SHA256=7e4d8a1e690ca3d4b9bd5650d19450b864ef970eb4d0a8b3a74dfcb84395e534
 RUN --mount=type=bind,from=akmods-nvidia,source=/rpms/kmods,target=/tmp/akmods-kmods,ro \
     --mount=type=bind,from=nvidia-cache,source=/,target=/tmp/nvidia-cache,ro \
-    --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
-    --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
     --mount=type=bind,source=packages/nvidia-container.repo,target=/etc/yum.repos.d/nvidia-container.repo,ro \
     --mount=type=bind,source=packages/RPM-GPG-KEY-nvidia-container-toolkit,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-nvidia-container-toolkit,ro \
     --mount=type=bind,source=packages/gaming-nvidia.toml,target=/tmp/gaming-nvidia.toml,ro \

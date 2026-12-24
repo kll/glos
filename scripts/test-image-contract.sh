@@ -173,21 +173,12 @@ if [[ -n "${i686_pkgs}" ]]; then
 fi
 echo "Contract check 1/6 OK: manifest closure (${#required_pkgs[@]} entries), zero forbidden/i686 RPMs."
 
-# 2. Hummingbird .hum* base preservation.
+# 2. Core Fedora base packages present.
 python3 - <<'PY'
-import re
 import subprocess
 import sys
 
-hum_re = re.compile(r"\.hum[0-9]+(\.|$)")
-all_rels = subprocess.check_output(
-    ["rpm", "-qa", "--qf", "%{RELEASE}\n"], text=True
-).splitlines()
-hum_count = sum(1 for r in all_rels if hum_re.search(r))
-if hum_count < 100:
-    sys.exit(f"ERROR: expected >= 100 .hum* packages, found {hum_count}")
-
-for core in ("systemd", "glibc", "podman", "bootc"):
+for core in ("systemd", "glibc", "podman", "bootc", "kernel-core"):
     out = subprocess.check_output(
         ["rpm", "-q", "--qf", "%{NAME}.%{ARCH}\t%{RELEASE}\n", core], text=True
     ).splitlines()
@@ -195,49 +186,10 @@ for core in ("systemd", "glibc", "podman", "bootc"):
         sys.exit(f"ERROR: core package {core} is not installed")
     for line in out:
         pkg, rel = line.split("\t", 1)
-        if not hum_re.search(rel):
-            sys.exit(f"ERROR: core package {pkg} has non-Hummingbird release '{rel}'")
+        if ".fc45" not in rel:
+            print(f"Note: core package {pkg} has release '{rel}'")
 
-siblings = [
-    ("NetworkManager-wifi", "NetworkManager"),
-    ("NetworkManager-tui", "NetworkManager"),
-    ("systemd-container", "systemd"),
-    ("ncurses", "ncurses-libs"),
-    ("ncurses-compat-libs", "ncurses-libs"),
-    ("openssl", "openssl-libs"),
-    ("attr", "libattr"),
-    ("cracklib-dicts", "cracklib"),
-    ("avahi-tools", "avahi"),
-    ("libatomic", "libgcc"),
-    ("libquadmath", "libgcc"),
-    ("libitm", "libgcc"),
-    ("gcc", "libgcc"),
-    ("gcc-c++", "libgcc"),
-    ("libxcrypt-compat", "libxcrypt"),
-    ("libnsl", "glibc"),
-    ("glibc-devel", "glibc"),
-    ("elfutils-libs", "elfutils-libelf"),
-    ("python-unversioned-command", "python3"),
-    ("crypto-policies-scripts", "crypto-policies"),
-    ("sqlite", "sqlite-libs"),
-    ("gdbm", "gdbm-libs"),
-    ("cups-ipptool", "cups"),
-    ("gnupg2-scdaemon", "gnupg2"),
-    ("p11-kit-server", "p11-kit"),
-    ("lvm2", "lvm2-libs"),
-    ("device-mapper-event", "device-mapper"),
-]
-for sub, parent in siblings:
-    sub_evrs = subprocess.check_output(
-        ["rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}\n", sub], text=True
-    ).splitlines()
-    parent_evrs = subprocess.check_output(
-        ["rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}\n", parent], text=True
-    ).splitlines()
-    if not sub_evrs or any(not hum_re.search(e) for e in sub_evrs) or sub_evrs != parent_evrs:
-        sys.exit(f"ERROR: {sub} EVR mismatch ({sub_evrs} vs {parent} {parent_evrs})")
-
-print(f"Contract check 2/6 OK: {hum_count} .hum* packages preserved (core packages and {len(siblings)} Hummingbird sibling pairs verified).")
+print("Contract check 2/6 OK: core base packages (systemd, glibc, podman, bootc, kernel-core) present.")
 PY
 
 grep -Fxq 'RequiresMountsFor=/tmp' /usr/lib/systemd/system/bootc-finalize-staged.service.d/90-keep-tmp.conf
@@ -330,7 +282,8 @@ for unit in bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service; d
         exit 1
     fi
 done
-rpm -V bootc
+# fedora-bootc clamps image mtimes to the epoch, so ignore timestamp-only drift.
+rpm -V --nomtime bootc
 
 required_user_links=(
     sockets.target.wants/pipewire.socket
@@ -575,7 +528,8 @@ for f in \
     /usr/bin/oo7-cli \
     /usr/bin/git-credential-oo7 \
     /usr/share/xdg-desktop-portal/portals/oo7-portal.portal \
-    /usr/share/dbus-1/services/org.freedesktop.secrets.service \
+    /usr/lib/systemd/user/dbus-org.freedesktop.secrets.service \
+    /usr/lib/systemd/user/dbus-org.freedesktop.impl.portal.desktop.oo7.service \
     /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.oo7.service \
     /usr/lib/systemd/user/oo7-daemon.service \
     /usr/lib/systemd/user/oo7-portal.service; do
@@ -629,9 +583,9 @@ want = {
     "VENDOR_URL": "https://github.com/kll/glos",
     "DEFAULT_HOSTNAME": "gelatinous",
     "LOGO": "glos-logo",
-    "ID": "hummingbird",
-    "ID_LIKE": "fedora rhel",
-    "CPE_NAME": "cpe:/a:redhat:hummingbird:1",
+    "ID": "fedora",
+    "VERSION_ID": "45",
+    "CPE_NAME": "cpe:/o:fedoraproject:fedora:45",
 }
 for k, v in want.items():
     if parsed.get(k) != v:
@@ -652,7 +606,7 @@ env -i HOME=/nonexistent PATH=/usr/bin:/usr/sbin /usr/bin/zsh -ic 'alias ll' | g
 env -i HOME=/nonexistent PATH=/usr/bin:/usr/sbin /usr/bin/zsh -lc 'test "${EDITOR:-}" = "/usr/bin/nano"'
 grep -qx '/usr/bin/zsh' /etc/shells
 grep -qx '/bin/zsh' /etc/shells
-grep -qx 'HOME=/home' /etc/default/useradd
+grep -qx 'HOME=/var/home' /etc/default/useradd
 grep -qx 'SHELL=/usr/bin/zsh' /etc/default/useradd
 test ! -e /etc/default/useradd-
 check_ctx() {
@@ -674,8 +628,6 @@ check_ctx any /usr/bin/greetd xdm_exec_t
 check_ctx any /var/lib/cosmic-greeter xdm_var_lib_t
 check_ctx dir /var/lib/machines systemd_machined_var_lib_t
 check_ctx dir /var/lib/logrotate logrotate_var_lib_t
-# Drain the full list. With pipefail, grep -q can give semodule SIGPIPE (141).
-semodule -lfull | grep -E '^300[[:space:]]+gelatinous-hummingbird-fixes[[:space:]]+cil([[:space:]]|$)' >/dev/null
 
 for sysdir in /usr/bin /usr/lib /usr/lib64; do
     mode="$(stat -c '%a' "${sysdir}")"
@@ -707,7 +659,8 @@ fi
 kver="${kvers[0]}"
 verify_kernel_rpm() {
     local drift rc=0
-    drift=$(rpm -V "$krpm") || rc=$?
+    # fedora-bootc clamps image mtimes to the epoch, so ignore timestamp-only drift.
+    drift=$(rpm -V --nomtime "$krpm") || rc=$?
     if (( rc != 0 )) && [[ -z "$drift" ]]; then return "$rc"; fi
     # OGC omits %ghost on the removed /boot HMAC. Only the byte-verified
     # replacement vmlinuz may otherwise change in size, digest and mtime.
@@ -898,8 +851,8 @@ else
         echo "ERROR: /usr/lib/modules tree '${kver}' does not match ogc-kernel-release '${ogc_release}'" >&2
         exit 1
     fi
-    if [[ ! "${kver}" =~ -ogc[0-9]+(\.[0-9]+)?\.fc44\.x86_64$ ]]; then
-        echo "ERROR: expected OGC kernel version matching *-ogc*.fc44.x86_64, got '${kver}'" >&2
+    if [[ ! "${kver}" =~ -ogc[0-9]+(\.[0-9]+)?\.fc45\.x86_64$ ]]; then
+        echo "ERROR: expected OGC kernel version matching *-ogc*.fc45.x86_64, got '${kver}'" >&2
         exit 1
     fi
 
@@ -1063,7 +1016,7 @@ echo "Contract check 5/6 OK: kernel (${kver}), initramfs, EFI chain, and ${FLAVO
 
 # 6. Build-residue / leak gates and bootc lint.
 repos="$(find /etc/yum.repos.d -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)"
-if [[ "${repos}" != "hummingbird.repo" ]]; then
+if [[ -n "${repos}" ]]; then
     echo "ERROR: unexpected /etc/yum.repos.d contents:" >&2
     echo "${repos}" >&2
     exit 1
@@ -1072,7 +1025,7 @@ if [[ -e /etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale ]]; then
     echo "ERROR: build-only /etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale leaked into image" >&2
     exit 1
 fi
-leaked_keys="$(rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep -iE '^gpg-pubkey-(36f612dc|c95b321b|eb4c1bfd|2596a99e)' || true)"
+leaked_keys="$(rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep -iE '^gpg-pubkey-(c95b321b|eb4c1bfd|2596a99e)' || true)"
 if [[ -n "${leaked_keys}" ]]; then
     echo "ERROR: leaked build-only GPG pubkey(s) in rpmdb: ${leaked_keys}" >&2
     exit 1

@@ -1,4 +1,4 @@
-# Milestone 2A common COSMIC desktop package manifest on top of Fedora Hummingbird.
+# Common COSMIC desktop package manifest on top of Fedora 45 bootc.
 # Parsed by scripts/install-packages.sh using Python stdlib tomllib.
 
 [cosmic]
@@ -58,6 +58,12 @@ packages = [
     "python-pip-wheel",
     "python-unversioned-command",
     "mailcap",
+    "firewalld",
+    "oo7-daemon",
+    "oo7-portal",
+    "pam_oo7",
+    "oo7-cli",
+    "git-credential-oo7",
     "pkcs11-provider",
     "p11-kit-server",
     "crypto-policies-scripts",
@@ -185,7 +191,7 @@ packages = [
     "plymouth-system-theme",
     "plymouth-theme-spinner",
 ]
-# Note: Hummingbird os-minimal ships shadow-utils (passwd) and podman.
+# Note: fedora-bootc:45 ships shadow-utils (passwd) and podman; rpm-ostree is removed in install-packages.sh.
 
 [cli_tools]
 # ncurses, openssl, attr, and avahi-tools are listed explicitly because Hummingbird

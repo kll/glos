@@ -82,15 +82,14 @@ digest_re = re.compile(r"@sha256:[a-f0-9]{64}$")
 arg_img_re = re.compile(r"^ARG\s+([A-Z0-9_]*_IMAGE)=(.+)$", re.MULTILINE)
 commit_re = re.compile(r"^[0-9a-f]{40}$")
 arg_ref_re = re.compile(r"^ARG\s+(SYSTEMD_REF|GS_REF|BP_REF)=(.+)$", re.MULTILINE)
-oo7_ref_re = re.compile(r"^ARG\s+OO7_REF=(.+)$", re.MULTILINE)
+fedora_base_re = re.compile(r"^quay\.io/fedora/fedora-bootc:([0-9]+)@sha256:[a-f0-9]{64}$")
 fedora_builder_re = re.compile(r"^registry\.fedoraproject\.org/fedora:([0-9]+)@sha256:[a-f0-9]{64}$")
 akmods_re = re.compile(r"^ghcr\.io/ublue-os/akmods:ogc-([0-9]+)@sha256:[a-f0-9]{64}$")
 akmods_nvidia_re = re.compile(r"^ghcr\.io/ublue-os/akmods-nvidia-open:ogc-([0-9]+)@sha256:[a-f0-9]{64}$")
 nv_ver_re = re.compile(r"^ARG\s+NVIDIA_DRIVER_VERSION=([0-9]+\.[0-9]+(?:\.[0-9]+)?)$", re.MULTILINE)
 nv_sha_re = re.compile(r"^ARG\s+NVIDIA_RUN_SHA256=([a-f0-9]{64})$", re.MULTILINE)
-fedora_repo_re = re.compile(r"packages/fedora-([0-9]+)\.repo")
 
-fedora_repo_versions: set[str] = set()
+base_ver: str | None = None
 builder_ver: str | None = None
 akmods_ver: str | None = None
 akmods_nvidia_ver: str | None = None
@@ -108,10 +107,11 @@ for cfile in (root / "Containerfile", root / "iso" / "raw" / "Containerfile"):
             sys.exit(f"ERROR: {cfile} ARG {name}='{val}' is not pinned by @sha256:<64-hex>")
     if cfile == root / "Containerfile":
         arg_map = {k: v.strip() for k, v in matches}
-        oo7_match = oo7_ref_re.search(text)
-        oo7_val = oo7_match.group(1).strip() if oo7_match else ""
-        if not commit_re.fullmatch(oo7_val):
-            sys.exit(f"ERROR: {cfile} ARG OO7_REF='{oo7_val}' is not pinned to a 40-hex commit SHA")
+        base_val = arg_map.get("BASE_IMAGE", "")
+        fm = fedora_base_re.fullmatch(base_val)
+        if not fm:
+            sys.exit(f"ERROR: {cfile} ARG BASE_IMAGE='{base_val}' must pin quay.io/fedora/fedora-bootc:<N>@sha256:<64-hex>")
+        base_ver = fm.group(1)
         ak_val = arg_map.get("AKMODS_IMAGE", "")
         am = akmods_re.fullmatch(ak_val)
         if not am:
@@ -126,11 +126,6 @@ for cfile in (root / "Containerfile", root / "iso" / "raw" / "Containerfile"):
             sys.exit(f"ERROR: {cfile} missing valid ARG NVIDIA_DRIVER_VERSION")
         if not nv_sha_re.search(text):
             sys.exit(f"ERROR: {cfile} missing valid 64-hex ARG NVIDIA_RUN_SHA256")
-    if cfile in (root / "Containerfile", root / "iso" / "raw" / "Containerfile"):
-        repo_vers = set(fedora_repo_re.findall(text))
-        if not repo_vers:
-            sys.exit(f"ERROR: no packages/fedora-<N>.repo reference found in {cfile}")
-        fedora_repo_versions.update(repo_vers)
     if cfile == root / "iso" / "raw" / "Containerfile":
         builder_val = dict(matches).get("BUILDER_IMAGE", "").strip()
         bm = fedora_builder_re.fullmatch(builder_val)
@@ -143,17 +138,13 @@ for cfile in (root / "Containerfile", root / "iso" / "raw" / "Containerfile"):
             if not commit_re.fullmatch(ref_val):
                 sys.exit(f"ERROR: {cfile} ARG {ref_name}='{ref_val}' is not pinned to a 40-hex commit SHA")
 
-if len(fedora_repo_versions) != 1 or builder_ver not in fedora_repo_versions:
+if len({base_ver, builder_ver, akmods_ver, akmods_nvidia_ver}) != 1:
     sys.exit(
-        f"ERROR: iso/raw/Containerfile BUILDER_IMAGE Fedora version ({builder_ver}) "
-        f"does not match mounted repo versions ({sorted(fedora_repo_versions)})"
+        f"ERROR: Fedora version mismatch across BASE_IMAGE ({base_ver}), "
+        f"BUILDER_IMAGE ({builder_ver}), AKMODS_IMAGE (ogc-{akmods_ver}), "
+        f"and AKMODS_NVIDIA_IMAGE (ogc-{akmods_nvidia_ver})"
     )
-if akmods_ver not in fedora_repo_versions or akmods_nvidia_ver not in fedora_repo_versions:
-    sys.exit(
-        f"ERROR: Containerfile AKMODS_IMAGE (ogc-{akmods_ver}) / AKMODS_NVIDIA_IMAGE (ogc-{akmods_nvidia_ver}) "
-        f"must match mounted repo versions ({sorted(fedora_repo_versions)})"
-    )
-print(f"Fedora version alignment passed (fedora:{builder_ver} and ogc-{akmods_ver} match packages/fedora-{builder_ver}.repo).")
+print(f"Fedora version alignment passed (fedora-bootc:{base_ver}, fedora:{builder_ver}, ogc-{akmods_ver}).")
 
 def strip_yaml_comment(line: str) -> str:
     in_single = False

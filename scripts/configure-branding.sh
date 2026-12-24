@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Rewrite /usr/lib/os-release in place with Gelatinous OS branding while
-# preserving Hummingbird's base scanner/bootloader keys (ID, ID_LIKE,
-# VERSION_ID, CPE_NAME). Run late in each Containerfile flavor target so
-# changing VERSION/SHA_HEAD never invalidates initramfs or SELinux layers.
+# preserving Fedora's base scanner/bootloader keys (ID, VERSION_ID, CPE_NAME).
+# Run late in each Containerfile flavor target so changing VERSION/SHA_HEAD
+# never invalidates initramfs or SELinux layers.
 set -euo pipefail
 
 STATIC_ONLY=0
@@ -60,7 +60,7 @@ updates = {
 if static_only != "1":
     updates.update(
         {
-            "VERSION": f"{version} (Hummingbird)",
+            "VERSION": f"{version} (Fedora 45)",
             "IMAGE_VERSION": version,
             "BUILD_ID": build_id,
         }
@@ -113,9 +113,8 @@ expected = {
     "VARIANT": variant,
     "VARIANT_ID": flavor,
     "IMAGE_ID": f"gelatinous-{flavor}",
-    "ID": "hummingbird",
-    "ID_LIKE": "fedora rhel",
-    "CPE_NAME": "cpe:/a:redhat:hummingbird:1",
+    "ID": "fedora",
+    "CPE_NAME": "cpe:/o:fedoraproject:fedora:45",
     "DEFAULT_HOSTNAME": "gelatinous",
     "LOGO": "glos-logo",
 }

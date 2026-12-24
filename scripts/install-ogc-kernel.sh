@@ -26,20 +26,14 @@ k_meta="${k_meta_matches[0]}"
 k_core="${k_core_matches[0]}"
 k_mods="${k_mods_matches[0]}"
 
-# Snapshot RPMs, .hum* packages, and gpg-pubkeys before swapping the kernel.
+# Snapshot RPMs and gpg-pubkeys before swapping the kernel.
 rpm_before_file="$(mktemp)"
-hum_before_file="$(mktemp)"
 rpm_after_file="$(mktemp)"
 keys_before_file="$(mktemp)"
 keys_after_file="$(mktemp)"
-trap 'rm -f "${rpm_before_file}" "${hum_before_file}" "${rpm_after_file}" "${keys_before_file}" "${keys_after_file}"' EXIT
+trap 'rm -f "${rpm_before_file}" "${rpm_after_file}" "${keys_before_file}" "${keys_after_file}"' EXIT
 
 rpm -qa --qf '%{NAME}.%{ARCH}\t%{RELEASE}\n' | sort -u > "${rpm_before_file}"
-awk -F'\t' '$2 ~ /\.hum[0-9]+(\.|$)/ {print $1}' "${rpm_before_file}" | sort -u > "${hum_before_file}"
-if [[ ! -s "${hum_before_file}" ]]; then
-    echo "ERROR: no Hummingbird (.hum*) packages found before OGC kernel swap" >&2
-    exit 1
-fi
 rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | sort -u > "${keys_before_file}" || true
 
 kernel_allowlist=(
@@ -78,14 +72,12 @@ if ! diff -u "${keys_before_file}" "${keys_after_file}" >&2; then
     exit 1
 fi
 
-python3 - "${rpm_before_file}" "${rpm_after_file}" "${hum_before_file}" "${old_kernels[@]}" <<'PY'
-import re
+python3 - "${rpm_before_file}" "${rpm_after_file}" "${old_kernels[@]}" <<'PY'
 import sys
 
-before_path, after_path, hum_path = sys.argv[1:4]
-allowed_removed = set(sys.argv[4:])
+before_path, after_path = sys.argv[1:3]
+allowed_removed = set(sys.argv[3:])
 allowed_added = {"kernel", "kernel-core", "kernel-modules"}
-hum_re = re.compile(r"\.hum[0-9]+(\.|$)")
 
 def load(path):
     entries = {}
@@ -99,8 +91,6 @@ def load(path):
 
 before = load(before_path)
 after = load(after_path)
-with open(hum_path, "r", encoding="utf-8") as f:
-    expected_hum = [line.strip() for line in f if line.strip()]
 
 removed_names = []
 for pkg in sorted(set(before) - set(after)):
@@ -117,16 +107,11 @@ for pkg in sorted(set(after) - set(before)):
         added_names.append(pkg)
 if added_names:
     sys.exit(f"ERROR: kernel swap unexpectedly added non-kernel package(s): {', '.join(added_names)}")
-
-for pkg in expected_hum:
-    rels = after.get(pkg)
-    if not rels or any(not hum_re.search(r) for r in rels):
-        sys.exit(f"ERROR: Hummingbird package {pkg} altered/removed during kernel swap: {rels}")
 PY
 
 ogc_release="$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' kernel-core)"
-if [[ ! "${ogc_release}" =~ -ogc[0-9]+(\.[0-9]+)?\.fc44\.x86_64$ ]]; then
-    echo "ERROR: expected OGC kernel-core release matching *-ogc*.fc44.x86_64, got '${ogc_release}'" >&2
+if [[ ! "${ogc_release}" =~ -ogc[0-9]+(\.[0-9]+)?\.fc45\.x86_64$ ]]; then
+    echo "ERROR: expected OGC kernel-core release matching *-ogc*.fc45.x86_64, got '${ogc_release}'" >&2
     exit 1
 fi
 

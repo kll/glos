@@ -2,9 +2,8 @@
 # on top of a Gelatinous OS image so the resulting bootc raw disk image acts as
 # both live install media (`ro gelatinous.live`) and the block-copied target OS.
 ARG SOURCE_IMAGE=invalid.invalid/must-pass-source-image:unset
-# Keep BUILDER_IMAGE on Fedora 44 to match packages/fedora-44.repo and Hummingbird
-# os-minimal's glibc 2.43 / openssl-libs 3.5 (libcrypto.so.3) ABI (F45+ uses 2.44 / 4.0; F46 is Rawhide).
-ARG BUILDER_IMAGE=registry.fedoraproject.org/fedora:44@sha256:ce6443be3796094b617f566ca7e94c1e11b29e9ebc9942c60b269d31d87fef5b
+# Keep BUILDER_IMAGE on Fedora 45 to match BASE_IMAGE (quay.io/fedora/fedora-bootc:45).
+ARG BUILDER_IMAGE=registry.fedoraproject.org/fedora:45@sha256:278bbb8021a5529d295f10999b12253c788bd9c51552637ce1e66386a9669ca0
 
 # Build systemd-sysinstall, systemd-repart, and systemd-cryptenroll from pinned
 # hanthor/systemd (includes --install-kernel=no / --install-boot-loader=no and
@@ -62,10 +61,6 @@ RUN dnf -y install --setopt=install_weak_deps=False \
     meson setup /src/build /src --prefix=/usr --libdir=lib --buildtype=release && \
     meson compile -C /src/build && \
     meson install -C /src/build --destdir /out && \
-    # Hummingbird's libxkbregistry.so.0 links libxml2.so.16 (2.15), while Fedora 44's \
-    # libappstream.so.5 (first in DT_NEEDED) links libxml2.so.2 (2.12). Prepend \
-    # libxml2.so.16 so 2.15 symbols win globally and evdev.xml DTD validation succeeds. \
-    patchelf --add-needed libxml2.so.16 /out/usr/bin/gnome-setup && \
     install -d /out/usr/share/gelatinous/gnome-setup && \
     mv /out/usr/share/applications/org.gnome.Setup.desktop /out/usr/share/gelatinous/gnome-setup/ && \
     rm -rf /out/usr/lib/systemd/user /out/usr/lib/gnome-setup/definitions && \
@@ -91,15 +86,11 @@ FROM ${SOURCE_IMAGE}
 # needed inside the live installer layer; gtk4, libadwaita, and libglvnd-gles ship in the
 # base OS (freshly installed ADR-0001 targets carry this installer layer until their first
 # bootc upgrade / uupd switches them back to TARGET_IMGREF).
-RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fedora-44.repo,ro \
-    --mount=type=bind,source=packages/RPM-GPG-KEY-fedora-44-primary,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary,ro \
-    --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
+RUN --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
     set -euo pipefail; \
     keys_before="$(mktemp)"; \
-    hum_before="$(mktemp)"; \
-    trap 'rm -f "${keys_before}" "${hum_before}"' EXIT; \
+    trap 'rm -f "${keys_before}"' EXIT; \
     rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | sort -u > "${keys_before}" || true; \
-    rpm -qa --qf '%{NAME}.%{ARCH}\t%{RELEASE}\n' | awk -F'\t' '$2 ~ /\.hum[0-9]+(\.|$)/ {print $1}' | sort -u > "${hum_before}"; \
     dnf5 -y install --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
         gnome-desktop4 libglvnd-opengl; \
     for forbidden in gnome-shell mutter gdm xdg-desktop-portal-gnome rpm-ostree gnome-keyring; do \
@@ -112,11 +103,8 @@ RUN --mount=type=bind,source=packages/fedora-44.repo,target=/etc/yum.repos.d/fed
         echo "ERROR: unexpected .i686 RPM installed in installer layer" >&2; \
         exit 1; \
     fi; \
-    rpm -qa --qf '%{NAME}.%{ARCH}\t%{RELEASE}\n' | python3 -c 'import re, sys; h = re.compile(r"\.hum[0-9]+(\.|$)"); exp = {l.strip() for l in open(sys.argv[1]) if l.strip()}; inst = {}; [inst.setdefault(l.split("\t", 1)[0], []).append(l.rstrip("\n").split("\t", 1)[1]) for l in sys.stdin if "\t" in l]; bad = {p: inst.get(p) for p in sorted(exp) if not inst.get(p) or any(not h.search(r) for r in inst.get(p))}; sys.exit(f"ERROR: Hummingbird package drift: {bad}" if bad else 0)' "${hum_before}"; \
     mapfile -t new_keys < <(comm -13 "${keys_before}" <(rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | sort -u) || true); \
     if [[ ${#new_keys[@]} -gt 0 ]]; then rpm -e "${new_keys[@]}"; fi; \
-    mapfile -t fedora_keys < <(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep '^gpg-pubkey-36f612dc' || true); \
-    if [[ ${#fedora_keys[@]} -gt 0 ]]; then rpm -e "${fedora_keys[@]}"; fi; \
     rm -rf /var/cache/dnf /var/log/dnf5.log* /var/cache/ldconfig/aux-cache \
         /usr/lib/sysimage/libdnf5/transaction_history.sqlite*
 
@@ -188,8 +176,7 @@ RUN set -euxo pipefail; \
         exit 1; \
     fi; \
     test -e /usr/lib64/libGLESv2.so.2; \
-    ldd /usr/bin/gnome-setup | awk '/libxml2\.so\.16/{a=NR} /libxml2\.so\.2/{b=NR} END{exit !(a>0 && b>0 && a<b)}'; \
-    python3 -c 'import ctypes, sys; ctypes.CDLL("libxml2.so.16", mode=ctypes.RTLD_GLOBAL); as_lib = ctypes.CDLL("libappstream.so.5"); gd = ctypes.CDLL("libgnome-desktop-4.so.2"); glib = ctypes.CDLL("libglib-2.0.so.0"); gd.gnome_xkb_info_new.restype = ctypes.c_void_p; gd.gnome_xkb_info_get_all_layouts.argtypes = [ctypes.c_void_p]; gd.gnome_xkb_info_get_all_layouts.restype = ctypes.c_void_p; glib.g_list_length.argtypes = [ctypes.c_void_p]; glib.g_list_length.restype = ctypes.c_uint; info = gd.gnome_xkb_info_new(); ptr = gd.gnome_xkb_info_get_all_layouts(info); count = glib.g_list_length(ptr) if ptr else 0; as_lib.as_context_new.restype = ctypes.c_void_p; ctx = as_lib.as_context_new(); sys.exit(f"ERROR: XKB/AppStream init failed (layouts={count}, ctx={ctx})") if (count < 100 or not ctx) else print(f"XKB + AppStream check OK ({count} layouts)")' 2>&1 | tee /tmp/xkb-check.log; \
+    python3 -c 'import ctypes, sys; as_lib = ctypes.CDLL("libappstream.so.5"); gd = ctypes.CDLL("libgnome-desktop-4.so.2"); glib = ctypes.CDLL("libglib-2.0.so.0"); gd.gnome_xkb_info_new.restype = ctypes.c_void_p; gd.gnome_xkb_info_get_all_layouts.argtypes = [ctypes.c_void_p]; gd.gnome_xkb_info_get_all_layouts.restype = ctypes.c_void_p; glib.g_list_length.argtypes = [ctypes.c_void_p]; glib.g_list_length.restype = ctypes.c_uint; info = gd.gnome_xkb_info_new(); ptr = gd.gnome_xkb_info_get_all_layouts(info); count = glib.g_list_length(ptr) if ptr else 0; as_lib.as_context_new.restype = ctypes.c_void_p; ctx = as_lib.as_context_new(); sys.exit(f"ERROR: XKB/AppStream init failed (layouts={count}, ctx={ctx})") if (count < 100 or not ctx) else print(f"XKB + AppStream check OK ({count} layouts)")' 2>&1 | tee /tmp/xkb-check.log; \
     if grep -qE 'compiled against libxml|Failed to load .*XKB|xkbregistry: ERROR' /tmp/xkb-check.log; then \
         echo "ERROR: libxml2/xkbregistry warning detected above" >&2; \
         exit 1; \
@@ -200,18 +187,27 @@ RUN set -euxo pipefail; \
     find /var/* -maxdepth 0 -type d ! -name cache -exec rm -fr {} +; \
     find /var/cache -mindepth 1 -maxdepth 1 -type d -exec rm -fr {} +; \
     mkdir -p /var/home /efi; \
-    for dir in /run /tmp; do \
+    clear_dir() { \
+        local d="$1" entry; \
+        [[ -d "${d}" ]] || return 0; \
         while IFS= read -r -d '' entry; do \
-            if ! mountpoint -q "${entry}" 2>/dev/null; then rm -rf "${entry}"; fi; \
-        done < <(find "${dir}" -mindepth 1 -maxdepth 1 -print0); \
-    done; \
+            if mountpoint -q "${entry}" 2>/dev/null; then continue; fi; \
+            if [[ -d "${entry}" && ! -L "${entry}" ]]; then \
+                clear_dir "${entry}"; \
+                rmdir "${entry}" 2>/dev/null || true; \
+            else \
+                rm -f "${entry}"; \
+            fi; \
+        done < <(find "${d}" -mindepth 1 -maxdepth 1 -print0); \
+    }; \
+    for dir in /run /tmp; do clear_dir "${dir}"; done; \
     : > /etc/machine-id; \
     for f in /etc/resolv.conf /etc/hostname; do \
         if [[ -f "${f}" && ! -L "${f}" && ! -s "${f}" ]] && ! mountpoint -q "${f}" 2>/dev/null; then \
             rm -f "${f}"; \
         fi; \
     done; \
-    test "$(find /etc/yum.repos.d -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)" = "hummingbird.repo"; \
+    test -z "$(find /etc/yum.repos.d -mindepth 1 -maxdepth 1)"; \
     bootc container lint --fatal-warnings
 
 LABEL io.gelatinous.installer="1"

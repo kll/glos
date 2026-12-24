@@ -56,7 +56,7 @@
       "enabled": false
     },
     {
-      "description": "Keep Hummingbird base, Homebrew, and Bluefin common images digest-pinned and auto-merged daily once CI passes.",
+      "description": "Keep Fedora 45 base, Homebrew, and Bluefin common images digest-pinned and auto-merged daily once CI passes.",
       "matchManagers": [
         "dockerfile"
       ],
@@ -64,7 +64,7 @@
         "Containerfile"
       ],
       "matchPackageNames": [
-        "quay.io/hummingbird-community/os-minimal",
+        "quay.io/fedora/fedora-bootc",
         "ghcr.io/ublue-os/brew",
         "ghcr.io/projectbluefin/common"
       ],
@@ -127,7 +127,7 @@
       "automerge": false
     },
     {
-      "description": "Block Fedora release tag bumps in iso/raw/Containerfile; builder ABI must match Hummingbird os-minimal (glibc 2.43 / openssl-libs 3.5) and packages/fedora-44.repo (also prevents jumping to Fedora 46 / Rawhide).",
+      "description": "Block Fedora release tag bumps in iso/raw/Containerfile; builder ABI must match BASE_IMAGE (quay.io/fedora/fedora-bootc:45) and prevent jumping to Fedora 46 / Rawhide.",
       "matchManagers": [
         "dockerfile"
       ],
@@ -145,7 +145,7 @@
       "enabled": false
     },
     {
-      "description": "Refresh iso/raw/Containerfile Fedora 44 builder digest weekly for manual review (not built in GitHub Actions).",
+      "description": "Refresh iso/raw/Containerfile Fedora 45 builder digest weekly for manual review (not built in GitHub Actions).",
       "matchManagers": [
         "dockerfile"
       ],

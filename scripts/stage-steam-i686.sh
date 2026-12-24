@@ -6,12 +6,13 @@ OUT_DIR="${2:-/out}"
 STEAM_DEB_VERSION="${STEAM_DEB_VERSION:?STEAM_DEB_VERSION must be set}"
 STEAM_DEB_SHA256="${STEAM_DEB_SHA256:?STEAM_DEB_SHA256 must be set}"
 
-if [[ ! -f /etc/yum.repos.d/fedora-44.repo ]]; then
-    echo "ERROR: missing build-only /etc/yum.repos.d/fedora-44.repo" >&2
+fedora_gpg_key="/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-primary"
+if [[ ! -f /usr/share/dnf5/repos.d/fedora.repo || ! -f /usr/share/dnf5/repos.d/fedora-updates.repo ]]; then
+    echo "ERROR: missing built-in Fedora 45 repo files under /usr/share/dnf5/repos.d/" >&2
     exit 1
 fi
-if [[ ! -f /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary ]]; then
-    echo "ERROR: missing /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary" >&2
+if [[ ! -f "${fedora_gpg_key}" ]]; then
+    echo "ERROR: missing ${fedora_gpg_key}" >&2
     exit 1
 fi
 
@@ -23,7 +24,7 @@ trap cleanup EXIT
 
 mkdir -p "${work}/repos" "${work}/root" "${work}/dl" "${work}/extract/usr/lib" "${work}/steam"
 ln -sfn usr/lib "${work}/extract/lib"
-cp /etc/yum.repos.d/fedora-44.repo "${work}/repos/fedora-44.repo"
+cp /usr/share/dnf5/repos.d/fedora.repo /usr/share/dnf5/repos.d/fedora-updates.repo "${work}/repos/"
 
 mapfile -t pkgs < <(python3 - "${MANIFEST}" <<'PY'
 import sys, tomllib
@@ -39,7 +40,9 @@ PY
 )
 
 echo "Downloading ${#pkgs[@]} i686 Steam runtime packages + dependencies..."
+releasever="$(. /usr/lib/os-release && echo "${VERSION_ID}")"
 dnf5 -y \
+    --releasever="${releasever}" \
     --installroot="${work}/root" \
     --setopt=reposdir="${work}/repos" \
     --setopt=cachedir=/var/cache/libdnf5 \
@@ -53,7 +56,7 @@ if [[ ${#i686_rpms[@]} -eq 0 ]]; then
     exit 1
 fi
 
-rpm --root="${work}/root" --import /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary
+rpm --root="${work}/root" --import "${fedora_gpg_key}"
 rpm --root="${work}/root" --define '_pkgverify_level signature' --checksig "${i686_rpms[@]}"
 
 echo "Extracting ${#i686_rpms[@]} verified i686 RPMs..."
