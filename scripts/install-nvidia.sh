@@ -213,8 +213,19 @@ trap 'rm -f "${keys_before_file}"' EXIT
 
 rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | sort -u > "${keys_before_file}" || true
 
-dnf5 -y install --setopt=install_weak_deps=False --setopt=tsflags=nodocs "${fedora_pkgs[@]}"
-dnf5 -y install --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
+dnf5 -y install \
+    --setopt=install_weak_deps=False \
+    --setopt=tsflags=nodocs \
+    --setopt=timeout=15 \
+    --setopt=minrate=50000 \
+    --setopt=retries=5 \
+    "${fedora_pkgs[@]}"
+dnf5 -y install \
+    --setopt=install_weak_deps=False \
+    --setopt=tsflags=nodocs \
+    --setopt=timeout=15 \
+    --setopt=minrate=50000 \
+    --setopt=retries=5 \
     --enablerepo=nvidia-container-toolkit "${toolkit_pkgs[@]}"
 
 for pkg in "${fedora_pkgs[@]}" "${toolkit_pkgs[@]}"; do

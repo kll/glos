@@ -40,6 +40,12 @@ build_args=(
 if [[ "${FLAVOR}" == "gaming-nvidia" && -n "${NVIDIA_CACHE_DIR:-}" && -d "${NVIDIA_CACHE_DIR}" ]]; then
     build_args+=(--build-context "nvidia-cache=${NVIDIA_CACHE_DIR}")
 fi
+if [[ -n "${BASE_STAGE_REF:-}" ]]; then
+    build_args+=(--build-context "base=container-image://${BASE_STAGE_REF}")
+fi
+if [[ -n "${GAMING_BASE_STAGE_REF:-}" ]]; then
+    build_args+=(--build-context "gaming-base=container-image://${GAMING_BASE_STAGE_REF}")
+fi
 
 echo "Building ${REF} (FLAVOR=${FLAVOR}, ENABLE_SSHD=${ENABLE_SSHD}, VERSION=${VERSION}, SHA=${SHA_HEAD:0:12})..."
 

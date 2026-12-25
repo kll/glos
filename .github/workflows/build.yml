@@ -1,6 +1,9 @@
 # GitHub Actions workflow for Gelatinous OS (`work`, `gaming`, `gaming-nvidia` on GHCR).
 #
-# - PRs run lint-static + validation-only sequential shared-cache builds (PUBLISH_MODE=none).
+# - Same-repo PRs publish prerelease `:test-pr-<N>` / `:test-pr-<N>-sha-<short>` tags (never `:latest`)
+#   and populate content-addressed unsigned stage cache tags (`build-cache:{base,gaming-base}-<hash>`)
+#   so merging to `main` only applies prod MOK signatures, dracut, lint, push, and Cosign signing.
+# - Fork PRs run validation-only sequential builds (PUBLISH_MODE=none, cache disabled).
 # - `main` pushes, daily schedules (07:00 UTC), and `workflow_dispatch` on `main` publish
 #   `:sha-<short>`, `:YYYYMMDD`, and `:latest` tags and sign digests with keyless OIDC Cosign.
 # - `workflow_dispatch` on a non-main branch publishes prerelease `:test-<slug>` and
@@ -59,6 +62,8 @@ jobs:
       flavors: ${{ steps.plan-build.outputs.flavors }}
       publish_mode: ${{ steps.plan-build.outputs.publish_mode }}
       prerelease_slug: ${{ steps.plan-build.outputs.prerelease_slug }}
+      stage_cache_pull: ${{ steps.plan-build.outputs.stage_cache_pull }}
+      stage_cache_push: ${{ steps.plan-build.outputs.stage_cache_push }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,6 +77,8 @@ jobs:
           INPUT_FLAVOR: ${{ inputs.flavor }}
           INPUT_PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
           INPUT_TAG_SLUG: ${{ inputs.tag_slug }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           set -euo pipefail
           flavor="${INPUT_FLAVOR:-all}"
@@ -93,17 +100,29 @@ jobs:
 
           publish_mode="none"
           prerelease_slug=""
-          if [[ "${GITHUB_EVENT_NAME}" != "pull_request" ]]; then
-            if [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
-              publish_mode="release"
-            elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${INPUT_PUBLISH_PRERELEASE:-true}" != "false" ]]; then
+          stage_cache_pull="0"
+          stage_cache_push="0"
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            # Only same-repo PRs get packages:write; fork PRs stay validation-only.
+            if [[ -n "${PR_NUMBER}" && "${PR_HEAD_REPO}" == "${GITHUB_REPOSITORY}" ]]; then
               publish_mode="prerelease"
-              raw_slug="${INPUT_TAG_SLUG:-${GITHUB_REF_NAME}}"
-              prerelease_slug="$(printf '%s' "${raw_slug}" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/-+/-/g; s/^[._-]+//; s/[._-]+$//' | cut -c1-64 | sed -E 's/[._-]+$//')"
-              if [[ ! "${prerelease_slug}" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]]; then
-                echo "ERROR: sanitized prerelease slug '${prerelease_slug}' (from '${raw_slug}') is empty or invalid" >&2
-                exit 1
-              fi
+              prerelease_slug="pr-${PR_NUMBER}"
+              stage_cache_pull="1"
+              stage_cache_push="1"
+            fi
+          elif [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            publish_mode="release"
+            stage_cache_pull="1"
+            stage_cache_push="1"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${INPUT_PUBLISH_PRERELEASE:-true}" != "false" ]]; then
+            publish_mode="prerelease"
+            stage_cache_pull="1"
+            stage_cache_push="1"
+            raw_slug="${INPUT_TAG_SLUG:-${GITHUB_REF_NAME}}"
+            prerelease_slug="$(printf '%s' "${raw_slug}" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/-+/-/g; s/^[._-]+//; s/[._-]+$//' | cut -c1-64 | sed -E 's/[._-]+$//')"
+            if [[ ! "${prerelease_slug}" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]]; then
+              echo "ERROR: sanitized prerelease slug '${prerelease_slug}' (from '${raw_slug}') is empty or invalid" >&2
+              exit 1
             fi
           fi
 
@@ -111,8 +130,10 @@ jobs:
             echo "flavors=${flavors}"
             echo "publish_mode=${publish_mode}"
             echo "prerelease_slug=${prerelease_slug}"
+            echo "stage_cache_pull=${stage_cache_pull}"
+            echo "stage_cache_push=${stage_cache_push}"
           } >> "${GITHUB_OUTPUT}"
-          echo "Planned flavors='${flavors}', publish_mode=${publish_mode}, prerelease_slug=${prerelease_slug:-<none>}"
+          echo "Planned flavors='${flavors}', publish_mode=${publish_mode}, prerelease_slug=${prerelease_slug:-<none>}, stage_cache_pull=${stage_cache_pull}, stage_cache_push=${stage_cache_push}"
 
   kernel-inputs:
     name: Extract pinned boot payloads
@@ -272,6 +293,8 @@ jobs:
           FLAVORS: ${{ needs.lint-static.outputs.flavors }}
           PUBLISH_MODE: ${{ needs.lint-static.outputs.publish_mode }}
           PRERELEASE_SLUG: ${{ needs.lint-static.outputs.prerelease_slug }}
+          STAGE_CACHE_PULL: ${{ needs.lint-static.outputs.stage_cache_pull }}
+          STAGE_CACHE_PUSH: ${{ needs.lint-static.outputs.stage_cache_push }}
         run: |
           set -euo pipefail
           read -r -a flavor_args <<< "${FLAVORS}"
@@ -301,6 +324,8 @@ jobs:
             -e NVIDIA_CACHE_DIR=/nvidia-cache \
             -e "PUBLISH_MODE=${PUBLISH_MODE}" \
             -e "PRERELEASE_SLUG=${PRERELEASE_SLUG}" \
+            -e "STAGE_CACHE_PULL=${STAGE_CACHE_PULL}" \
+            -e "STAGE_CACHE_PUSH=${STAGE_CACHE_PUSH}" \
             -e "IMAGE_REGISTRY=${IMAGE_REGISTRY}" \
             -e "IMAGE_NAMESPACE=${IMAGE_NAMESPACE}" \
             -e "IMAGE_REGISTRY_USER=${GITHUB_ACTOR}" \
@@ -311,7 +336,7 @@ jobs:
             ./scripts/ci-build-image.sh "${flavor_args[@]}"
 
       - name: Upload published image metadata
-        if: needs.lint-static.outputs.publish_mode != 'none'
+        if: needs.lint-static.outputs.publish_mode != 'none' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-envs
@@ -325,7 +350,7 @@ jobs:
     needs:
       - lint-static
       - build
-    if: needs.lint-static.outputs.publish_mode != 'none'
+    if: needs.lint-static.outputs.publish_mode != 'none' && github.event_name != 'pull_request'
     timeout-minutes: 15
     permissions:
       contents: read
