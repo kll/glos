@@ -112,7 +112,7 @@ def load_sections(path, sections):
         for p in pkgs:
             print(p)
 
-load_sections("/tmp/cosmic.toml", ("cosmic", "display_manager", "graphics", "desktop_plumbing", "cli_tools", "browser", "firmware"))
+load_sections("/tmp/cosmic.toml", ("cosmic", "display_manager", "graphics", "desktop_plumbing", "incus", "cli_tools", "browser", "firmware"))
 if flavor in ("gaming", "gaming-nvidia"):
     load_sections("/tmp/gaming.toml", ("gaming",))
 if flavor == "gaming-nvidia":
@@ -264,6 +264,12 @@ required_not_enabled=(
     brew-update.timer
     brew-upgrade.timer
     flatpak-add-fedora-repos.service
+    incus.service
+    incus.socket
+    incus-startup.service
+    incus-user.service
+    incus-user.socket
+    dnsmasq.service
 )
 if [[ "${ALLOW_SSHD}" != "1" ]]; then
     required_not_enabled+=(sshd.service)
@@ -354,6 +360,14 @@ ujust --list | grep -qE '(^|[[:space:]])enroll-secure-boot-key([[:space:]]|$)'
 ujust --list | grep -qE '(^|[[:space:]])tailscale([[:space:]]|$)'
 ujust tailscale cancel
 ujust tailscale status | grep -qE '^tailscale state:[[:space:]]+[^[:space:]]+$'
+ujust --list | grep -qE '(^|[[:space:]])incus([[:space:]]|$)'
+ujust incus cancel
+ujust incus status | grep -qE '^incus\.socket:[[:space:]]+enabled=no, active=no$'
+getent group incus-admin >/dev/null
+for bin in incus qemu-system-x86_64 qemu-img swtpm xorriso umoci virt-viewer remote-viewer; do
+    command -v "${bin}" >/dev/null || { echo "ERROR: missing Incus/VM binary ${bin}" >&2; exit 1; }
+done
+test -x /usr/libexec/virtiofsd || { echo "ERROR: missing /usr/libexec/virtiofsd" >&2; exit 1; }
 python3 - <<'PY'
 import json, sys, tomllib
 with open("/etc/uupd/config.json", "r", encoding="utf-8") as f:
@@ -685,6 +699,12 @@ initramfs="/usr/lib/modules/${kver}/initramfs.img"
 test -f "${vmlinuz}"
 test -f "${kconfig}"
 grep -Eq "^CONFIG_USB_APPLEDISPLAY=[ym]$" "$kconfig"
+for sym in VHOST_NET VHOST_VSOCK BRIDGE VETH MACVLAN TUN IO_URING KVM KVM_AMD KVM_INTEL NF_TABLES NFT_CT NFT_NAT NFT_MASQ BTRFS_FS FS_VERITY USER_NS; do
+    grep -Eq "^CONFIG_${sym}=[ym]$" "$kconfig" || {
+        echo "ERROR: ${kconfig} missing CONFIG_${sym}=y|m" >&2
+        exit 1
+    }
+done
 modinfo -k "$kver" appledisplay >/dev/null
 grep -Eq "^CONFIG_LEDS_USER=[ym]$" "$kconfig"
 grep -qx CONFIG_HIDRAW=y "$kconfig"

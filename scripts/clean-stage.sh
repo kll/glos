@@ -10,8 +10,9 @@ clear_dir() {
     local dir="$1" entry
     [ -d "${dir}" ] || return 0
     while IFS= read -r -d '' entry; do
-        # Skip active container runtime bind mounts (including nested ones like /run/systemd/resolve/stub-resolv.conf).
-        if mountpoint -q "${entry}" 2>/dev/null; then
+        # Skip active container runtime bind mounts (including nested ones like /run/systemd/resolve/stub-resolv.conf),
+        # but never follow symlinks (e.g. toolbox's /run/host -> ../ symlink would resolve to /).
+        if [ ! -L "${entry}" ] && mountpoint -q "${entry}" 2>/dev/null; then
             continue
         fi
         if [ -d "${entry}" ] && [ ! -L "${entry}" ]; then

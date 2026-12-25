@@ -192,6 +192,32 @@ packages = [
 ]
 # Note: fedora-bootc:45 ships shadow-utils (passwd) and podman; rpm-ostree is removed in install-packages.sh.
 
+[incus]
+# Opt-in via `ujust incus enable`; units and dnsmasq.service stay disabled by default.
+# Listed explicitly because install_weak_deps=False drops Recommends (QEMU/OVMF/TPM/SPICE).
+# incus-6.23+ on Fedora 45 relies on container-selinux >= 2.245.0 (no separate incus-selinux RPM).
+packages = [
+    "incus",
+    "incus-agent",
+    "edk2-ovmf",
+    "qemu-kvm-core",
+    "qemu-img",
+    "qemu-device-display-virtio-gpu",
+    "qemu-device-display-virtio-vga",
+    "qemu-device-usb-redirect",
+    "qemu-char-spice",
+    "qemu-audio-spice",
+    "xorriso",
+    "swtpm",
+    "swtpm-tools",
+    "virtiofsd",
+    # Optional tooling requested for image conversion and VM console access.
+    "incus-tools",
+    "umoci",
+    "virt-viewer",
+    "spice-gtk-tools",
+]
+
 [cli_tools]
 # ncurses, openssl, attr, and avahi-tools are listed explicitly because Hummingbird
 # os-minimal ships only their -libs/base halves and weak deps are disabled.
