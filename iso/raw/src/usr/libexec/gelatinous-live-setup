@@ -18,6 +18,24 @@ home="/var/home/${user}"
 # Skip cosmic-initial-setup in the live session RAM overlay (it runs on installed first boot).
 rm -f /etc/xdg/autostart/com.system76.CosmicInitialSetup.desktop
 
+# liveuser logs in via autologin with a blank password, so pam_oo7 never unlocks
+# the default Login keyring and Chrome's os_crypt hangs waiting on org.freedesktop.secrets.
+# Mask oo7 only in the ephemeral live RAM overlay so clients fall back immediately.
+install -d /etc/systemd/user
+ln -sfn /dev/null /etc/systemd/user/oo7-daemon.service
+ln -sfn /dev/null /etc/systemd/user/oo7-portal.service
+ln -sfn /dev/null /etc/systemd/user/dbus-org.freedesktop.secrets.service
+ln -sfn /dev/null /etc/systemd/user/dbus-org.freedesktop.impl.portal.desktop.oo7.service
+
+# Ensure libadwaita apps (gnome-setup) render in dark mode immediately on Fedora 45
+# instead of racing xdg-desktop-portal-cosmic startup and falling back to 'default' (light).
+install -d /etc/dconf/db/local.d
+cat > /etc/dconf/db/local.d/00-gelatinous-live-dark <<'EOF'
+[org/gnome/desktop/interface]
+color-scheme='prefer-dark'
+EOF
+dconf update
+
 if ! id "${user}" >/dev/null 2>&1; then
     useradd --create-home --home-dir "${home}" --user-group \
         --groups wheel --comment 'Live User' "${user}"
