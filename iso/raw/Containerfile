@@ -58,6 +58,10 @@ RUN dnf -y install --setopt=install_weak_deps=False \
     git -C /src fetch -q --depth 1 "${GS_REPO}" "${GS_REF}" && \
     git -C /src checkout -q FETCH_HEAD && \
     test "$(git -C /src rev-parse HEAD)" = "${GS_REF}" && \
+    # hanthor/gnome-setup hardcodes ColorScheme::ForceLight for testing; drop it so
+    # the live wizard follows COSMIC's dark theme via xdg-desktop-portal / dconf.
+    grep -qF 'set_color_scheme(adw::ColorScheme::ForceLight);' /src/src/main.rs && \
+    sed -i '/set_color_scheme(adw::ColorScheme::ForceLight);/d' /src/src/main.rs && \
     meson setup /src/build /src --prefix=/usr --libdir=lib --buildtype=release && \
     meson compile -C /src/build && \
     meson install -C /src/build --destdir /out && \
