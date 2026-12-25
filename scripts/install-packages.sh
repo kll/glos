@@ -75,7 +75,13 @@ EOF
 fi
 
 echo "Installing ${#packages[@]} manifest packages (weak deps and docs disabled)..."
-dnf5 -y install --setopt=install_weak_deps=False --setopt=tsflags=nodocs "${packages[@]}"
+dnf5 -y install \
+    --setopt=install_weak_deps=False \
+    --setopt=tsflags=nodocs \
+    --setopt=timeout=15 \
+    --setopt=minrate=50000 \
+    --setopt=retries=5 \
+    "${packages[@]}"
 
 missing=()
 for pkg in "${packages[@]}"; do

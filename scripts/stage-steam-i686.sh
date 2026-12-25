@@ -47,6 +47,9 @@ dnf5 -y \
     --setopt=reposdir="${work}/repos" \
     --setopt=cachedir=/var/cache/libdnf5 \
     --setopt=install_weak_deps=False \
+    --setopt=timeout=15 \
+    --setopt=minrate=50000 \
+    --setopt=retries=5 \
     download --destdir="${work}/dl" --resolve --alldeps "${pkgs[@]}"
 
 shopt -s nullglob

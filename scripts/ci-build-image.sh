@@ -129,6 +129,10 @@ if [[ -z "${STORAGE_DRIVER:-}" ]] && { [[ "${CI_CONFIGURE_STORAGE:-0}" == "1" ]]
     }
 
     if [[ "${fs_type}" != "overlayfs" ]] && probe_mount_overlay; then
+        # quay.io/podman/stable ships /etc/containers/storage.*.conf.d/20-image_build.conf, which
+        # forces fuse-overlayfs even after rewriting storage.conf and slows every commit ~2m+.
+        rm -f /etc/containers/storage.rootful.conf.d/20-image_build.conf \
+              /etc/containers/storage.rootless.conf.d/20-image_build.conf
         cat > /etc/containers/storage.conf <<'EOF'
 [storage]
 driver = "overlay"
@@ -156,6 +160,7 @@ EOF
     fi
 
     echo "Podman storage configured: driver=${chosen_driver}, /var/lib/containers fs=${fs_type}, BUILDAH_LAYERS=${BUILDAH_LAYERS:-true}"
+    podman info --format 'Podman storage active: driver={{.Store.GraphDriverName}}, backing={{.Store.GraphStatus.BackingFilesystem}}, native_diff={{.Store.GraphStatus.NativeOverlayDiff}}, mount_program={{index .Store.GraphStatus "Mount Program"}}' 2>/dev/null || true
 fi
 
 BUILD_DATE="$(date -u +%Y%m%d)"
@@ -193,6 +198,88 @@ gh_group_end() {
 # Build and contract-test all requested flavors before pushing or pruning so shared
 # intermediate stages (`base`, `gaming-base`) stay warm in Podman storage and
 # publishing is all-or-nothing.
+STAGE_CACHE_PULL="${STAGE_CACHE_PULL:-0}"
+STAGE_CACHE_PUSH="${STAGE_CACHE_PUSH:-0}"
+STAGE_CACHE_REPO="${STAGE_CACHE_REPO:-${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/build-cache}"
+
+need_login=0
+if [[ "${PUBLISH_MODE}" != "none" || "${STAGE_CACHE_PUSH}" == "1" ]]; then
+    need_login=1
+fi
+if [[ "${need_login}" -eq 1 ]]; then
+    : "${IMAGE_REGISTRY:?IMAGE_REGISTRY must be set when publishing or pushing stage cache}"
+    : "${IMAGE_REGISTRY_USER:?IMAGE_REGISTRY_USER must be set when publishing or pushing stage cache}"
+    : "${IMAGE_REGISTRY_PASSWORD:?IMAGE_REGISTRY_PASSWORD must be set when publishing or pushing stage cache}"
+    printf '%s' "${IMAGE_REGISTRY_PASSWORD}" | podman login "${IMAGE_REGISTRY}" -u "${IMAGE_REGISTRY_USER}" --password-stdin
+    LOGGED_IN=1
+fi
+
+# Normalize permissions before hashing system_files/ so hashes match build-image.sh.
+chmod -R go-w system_files
+
+BASE_STAGE_REF=""
+GAMING_BASE_STAGE_REF=""
+need_gaming_base=0
+for flavor in "${FLAVORS[@]}"; do
+    if [[ "${flavor}" == "gaming" || "${flavor}" == "gaming-nvidia" ]]; then
+        need_gaming_base=1
+    fi
+done
+
+ensure_cached_stage() {
+    local stage="$1"
+    local dep_ctx_name="${2:-}"
+    local dep_ctx_ref="${3:-}"
+    local hash stage_ref
+
+    hash="$(python3 ./scripts/ci-stage-cache-hash.py --stage "${stage}")"
+    stage_ref="${STAGE_CACHE_REPO}:${stage}-${hash}"
+
+    if [[ "${STAGE_CACHE_PULL}" == "1" ]]; then
+        gh_group_start "Stage cache lookup (${stage})"
+        if podman manifest inspect "${stage_ref}" >/dev/null 2>&1; then
+            echo "Stage cache HIT: ${stage_ref}; pulling..."
+            if podman pull "${stage_ref}"; then
+                gh_group_end
+                printf '%s\n' "${stage_ref}" > "${CI_OUT_DIR}/.${stage}.ref"
+                return 0
+            fi
+            echo "WARNING: failed to pull ${stage_ref}; rebuilding stage." >&2
+        else
+            echo "Stage cache MISS: ${stage_ref}"
+        fi
+        gh_group_end
+    fi
+
+    if [[ "${STAGE_CACHE_PUSH}" == "1" ]]; then
+        gh_group_start "Build & cache stage (${stage})"
+        local args=(--target "${stage}" --tag "${stage_ref}" --file Containerfile)
+        if [[ -n "${dep_ctx_name}" && -n "${dep_ctx_ref}" ]]; then
+            args+=(--build-context "${dep_ctx_name}=container-image://${dep_ctx_ref}")
+        fi
+        podman build "${args[@]}" .
+        podman push "${stage_ref}"
+        echo "Published stage cache: ${stage_ref}"
+        gh_group_end
+        printf '%s\n' "${stage_ref}" > "${CI_OUT_DIR}/.${stage}.ref"
+    fi
+}
+
+if [[ "${STAGE_CACHE_PULL}" == "1" || "${STAGE_CACHE_PUSH}" == "1" ]]; then
+    ensure_cached_stage base
+    if [[ -s "${CI_OUT_DIR}/.base.ref" ]]; then
+        BASE_STAGE_REF="$(tr -d '[:space:]' < "${CI_OUT_DIR}/.base.ref")"
+        rm -f "${CI_OUT_DIR}/.base.ref"
+    fi
+    if [[ "${need_gaming_base}" -eq 1 ]]; then
+        ensure_cached_stage gaming-base base "${BASE_STAGE_REF}"
+        if [[ -s "${CI_OUT_DIR}/.gaming-base.ref" ]]; then
+            GAMING_BASE_STAGE_REF="$(tr -d '[:space:]' < "${CI_OUT_DIR}/.gaming-base.ref")"
+            rm -f "${CI_OUT_DIR}/.gaming-base.ref"
+        fi
+    fi
+fi
+
 declare -A flavor_repo flavor_primary_ref flavor_primary_tag flavor_extra_tags
 
 for flavor in "${FLAVORS[@]}"; do
@@ -230,6 +317,8 @@ for flavor in "${FLAVORS[@]}"; do
     IMAGE_TAG="${image_tag}" \
     VERSION="${version}" \
     SHA_HEAD="${SHA_HEAD}" \
+    BASE_STAGE_REF="${BASE_STAGE_REF}" \
+    GAMING_BASE_STAGE_REF="${GAMING_BASE_STAGE_REF}" \
         ./scripts/build-image.sh "${flavor}"
     df -h /var/lib/containers || true
     gh_group_end
@@ -247,13 +336,7 @@ for flavor in "${FLAVORS[@]}"; do
 done
 
 if [[ "${PUBLISH_MODE}" != "none" ]]; then
-    : "${IMAGE_REGISTRY:?IMAGE_REGISTRY must be set when publishing}"
-    : "${IMAGE_REGISTRY_USER:?IMAGE_REGISTRY_USER must be set when publishing}"
-    : "${IMAGE_REGISTRY_PASSWORD:?IMAGE_REGISTRY_PASSWORD must be set when publishing}"
-
     DIGEST_DIR="$(mktemp -d)"
-    printf '%s' "${IMAGE_REGISTRY_PASSWORD}" | podman login "${IMAGE_REGISTRY}" -u "${IMAGE_REGISTRY_USER}" --password-stdin
-    LOGGED_IN=1
 
     for flavor in "${FLAVORS[@]}"; do
         image_repo="${flavor_repo[${flavor}]}"
