@@ -8,7 +8,7 @@ fi
 if [[ $# -gt 0 ]]; then
     sections=("$@")
 else
-    sections=(cosmic display_manager graphics desktop_plumbing cli_tools browser firmware)
+    sections=(cosmic display_manager graphics desktop_plumbing incus cli_tools browser firmware)
 fi
 
 # fedora-bootc:45 maps /home -> /var/home in file_contexts.subs_dist, so keep HOME=/var/home intact.
@@ -75,7 +75,7 @@ EOF
 fi
 
 echo "Installing ${#packages[@]} manifest packages (weak deps and docs disabled)..."
-dnf5 -y install \
+dnf5 -y --refresh install \
     --setopt=install_weak_deps=False \
     --setopt=tsflags=nodocs \
     --setopt=timeout=15 \

@@ -95,6 +95,12 @@ required_disabled=(
     brew-update.timer
     brew-upgrade.timer
     flatpak-add-fedora-repos.service
+    incus.service
+    incus.socket
+    incus-startup.service
+    incus-user.service
+    incus-user.socket
+    dnsmasq.service
 )
 for unit in "${required_disabled[@]}"; do
     state="$(systemctl is-enabled "${unit}" 2>/dev/null || true)"
@@ -134,6 +140,7 @@ fi
 id -nG cosmic-initial-setup | grep -qw video
 id -nG cosmic-greeter | grep -qw video
 getent passwd pcscd >/dev/null
+getent group incus-admin >/dev/null
 rpm -V cosmic-greeter
 test ! -e /etc/greetd/cosmic-greeter-runtime.toml
 
@@ -249,6 +256,13 @@ ujust toggle-updates cancel
 ujust --list | grep -qE '(^|[[:space:]])tailscale([[:space:]]|$)'
 ujust tailscale cancel
 ujust tailscale status >/dev/null
+ujust --list | grep -qE '(^|[[:space:]])incus([[:space:]]|$)'
+ujust incus cancel
+ujust incus status >/dev/null
+for bin in incus qemu-system-x86_64 qemu-img swtpm xorriso umoci virt-viewer remote-viewer; do
+    command -v "${bin}" >/dev/null || { echo "ERROR: missing Incus/VM binary ${bin}" >&2; exit 1; }
+done
+test -x /usr/libexec/virtiofsd || { echo "ERROR: missing /usr/libexec/virtiofsd" >&2; exit 1; }
 
 # Make zsh the default login shell for newly created users across all flavors.
 test -x /usr/bin/zsh

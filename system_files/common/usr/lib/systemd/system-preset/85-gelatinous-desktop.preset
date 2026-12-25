@@ -56,3 +56,11 @@ disable brew-upgrade.timer
 
 # Keep Flathub as the configured system Flatpak remote instead of Fedora's auto-added repos
 disable flatpak-add-fedora-repos.service
+
+# Incus is opt-in via `ujust incus enable`; keep dnsmasq.service disabled because Incus spawns per-bridge dnsmasq.
+disable incus.service
+disable incus.socket
+disable incus-startup.service
+disable incus-user.service
+disable incus-user.socket
+disable dnsmasq.service
