@@ -121,6 +121,14 @@ RUN set -euxo pipefail; \
     ln -sfn ../gelatinous-live-iso.service /usr/lib/systemd/system/initrd-root-device.target.wants/gelatinous-live-iso.service; \
     chmod 0555 /usr/bin /usr/lib /usr/lib64; \
     install -m 0644 /usr/share/gelatinous/gnome-setup/pages.conf /usr/lib/gnome-setup/pages.conf; \
+    # Fedora 45 (systemd 262) ships upstream SysInstall/CryptEnroll sockets that bind the same
+    # Varlink paths as our patched hanthor/systemd units; mask them so the live installer owns both.
+    systemctl mask systemd-sysinstall.socket systemd-sysinstall.service systemd-sysinstall@.service \
+        systemd-cryptenroll.socket systemd-cryptenroll@.service; \
+    for u in systemd-sysinstall.socket systemd-sysinstall.service systemd-sysinstall@.service \
+        systemd-cryptenroll.socket systemd-cryptenroll@.service; do \
+        test "$(readlink "/etc/systemd/system/${u}")" = "/dev/null"; \
+    done; \
     systemctl enable gelatinous-live-setup.service gelatinous-live-ready.service gelatinous-sysinstall.socket gelatinous-cryptenroll.socket; \
     mapfile -t kernel_dirs < <(find /usr/lib/modules -mindepth 2 -maxdepth 2 -name vmlinuz -printf '%h\n' | sort -V); \
     if [[ ${#kernel_dirs[@]} -ne 1 ]]; then \
