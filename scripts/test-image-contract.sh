@@ -745,8 +745,11 @@ for vendor in AuthenticAMD GenuineIntel; do
         exit 1
     }
 done
-lsinitrd -f usr/lib/initrd-release "${initramfs}" | grep -qxF 'DEFAULT_HOSTNAME="gelatinous"' || {
+# Capture lsinitrd output first so grep -q closing the pipe early cannot trigger SIGPIPE under pipefail.
+initrd_release="$(lsinitrd -f usr/lib/initrd-release "${initramfs}")"
+grep -qxF 'DEFAULT_HOSTNAME="gelatinous"' <<<"${initrd_release}" || {
     echo "ERROR: ${initramfs} usr/lib/initrd-release missing DEFAULT_HOSTNAME=\"gelatinous\"" >&2
+    printf '%s\n' "${initrd_release}" >&2
     exit 1
 }
 
