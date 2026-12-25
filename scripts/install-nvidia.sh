@@ -188,7 +188,7 @@ if [[ "${run_path}" == "${NVIDIA_CACHE_DIR}/"* ]] && ! mountpoint -q "${NVIDIA_C
     rm -f "${run_path}"
 fi
 
-# 3. Install libva-nvidia-driver and nvidia-container-toolkit with Hummingbird & pubkey guards.
+# 3. Install libva-nvidia-driver and nvidia-container-toolkit with forbidden & pubkey guards.
 parse_manifest_section() {
     python3 - "${MANIFEST}" "$@" <<'PY'
 import sys, tomllib
@@ -208,14 +208,9 @@ mapfile -t fedora_pkgs < <(parse_manifest_section nvidia_fedora)
 mapfile -t toolkit_pkgs < <(parse_manifest_section nvidia_toolkit)
 mapfile -t forbidden < <(parse_manifest_section forbidden)
 
-hum_before_file="$(mktemp)"
-hum_after_file="$(mktemp)"
 keys_before_file="$(mktemp)"
-trap 'rm -f "${hum_before_file}" "${hum_after_file}" "${keys_before_file}"' EXIT
+trap 'rm -f "${keys_before_file}"' EXIT
 
-rpm -qa --qf '%{NAME}.%{ARCH}\t%{RELEASE}\n' \
-    | awk -F'\t' '$2 ~ /\.hum[0-9]+(\.|$)/ {print $1}' \
-    | sort -u > "${hum_before_file}"
 rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | sort -u > "${keys_before_file}" || true
 
 dnf5 -y install --setopt=install_weak_deps=False --setopt=tsflags=nodocs "${fedora_pkgs[@]}"
@@ -234,26 +229,6 @@ for pkg in "${forbidden[@]}"; do
         exit 1
     fi
 done
-
-rpm -qa --qf '%{NAME}.%{ARCH}\t%{RELEASE}\n' > "${hum_after_file}"
-python3 - "${hum_before_file}" "${hum_after_file}" <<'PY'
-import re, sys
-
-hum_re = re.compile(r"\.hum[0-9]+(\.|$)")
-with open(sys.argv[1], "r", encoding="utf-8") as f:
-    expected = [line.strip() for line in f if line.strip()]
-installed = {}
-with open(sys.argv[2], "r", encoding="utf-8") as f:
-    for line in f:
-        line = line.rstrip("\n")
-        if line:
-            pkg, rel = line.split("\t", 1)
-            installed.setdefault(pkg, []).append(rel)
-for pkg in expected:
-    rels = installed.get(pkg)
-    if not rels or any(not hum_re.search(r) for r in rels):
-        sys.exit(f"ERROR: Hummingbird package {pkg} altered/removed: {rels}")
-PY
 
 mapfile -t new_keys < <(comm -13 "${keys_before_file}" <(rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | sort -u) || true)
 if [[ ${#new_keys[@]} -gt 0 ]]; then

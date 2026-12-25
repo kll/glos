@@ -80,7 +80,8 @@ lock_iso_backing_disks() {
 lock_iso_backing_disks
 /usr/libexec/gelatinous-live-definitions
 
-install -d /etc/xdg/autostart /usr/local/share/applications
+install -d /etc/xdg/autostart
+install -d -o "${user}" -g "${user}" "${home}/.local/share/applications"
 cat > /etc/xdg/autostart/gelatinous-gnome-setup.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
@@ -91,12 +92,16 @@ OnlyShowIn=COSMIC;
 X-GNOME-Autostart-enabled=true
 EOF
 
+# fedora-bootc:45 mounts /usr/local inside read-only composefs /usr rather than
+# linking it to /var/usrlocal, so stage the live launcher in liveuser's XDG dir.
 sed -e '/^Name\[/d' -e 's/^Name=.*/Name=Install Gelatinous OS/' \
     -e 's/^Icon=.*/Icon=glos-logo/' \
     -e '/^Comment/d' -e '/^Name=/a Comment=Install Gelatinous OS on this computer' \
     /usr/share/gelatinous/gnome-setup/org.gnome.Setup.desktop \
-    > /usr/local/share/applications/org.gnome.Setup.desktop
-chmod 0644 /etc/xdg/autostart/gelatinous-gnome-setup.desktop /usr/local/share/applications/org.gnome.Setup.desktop
+    > "${home}/.local/share/applications/org.gnome.Setup.desktop"
+chown "${user}:${user}" "${home}/.local/share/applications/org.gnome.Setup.desktop"
+chmod 0644 /etc/xdg/autostart/gelatinous-gnome-setup.desktop "${home}/.local/share/applications/org.gnome.Setup.desktop"
+restorecon -RF "${home}/.local" 2>/dev/null || true
 
 if has_karg gelatinous.live.debug; then
     echo "${user}:live" | chpasswd

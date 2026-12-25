@@ -1,6 +1,9 @@
 # Gelatinous OS desktop presets, outranking Hummingbird's 90-default.preset,
 # 90-systemd.preset, and 99-default-disable.preset.
 
+# One-time migration for Hummingbird -> Fedora 45 system UID/GID shifts
+enable gelatinous-migrate-f45-ids.service
+
 # COSMIC display manager (cosmic-greeter wraps greetd with cosmic-greeter.toml)
 enable cosmic-greeter.service
 enable cosmic-greeter-daemon.service

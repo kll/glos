@@ -1,10 +1,10 @@
 # Repo Notes
 
-- This repo builds custom **COSMIC** `bootc` OS images on top of **Fedora Hummingbird** (`quay.io/hummingbird-community/os-minimal`), modeled on Project Bluefin's Utahraptor (`projectbluefin/utah`).
+- This repo builds custom **COSMIC** `bootc` OS images on top of **Fedora 45 `bootc`** (`quay.io/fedora/fedora-bootc:45`), borrowing Universal Blue tooling (`brew`, `ujust`, `uupd`, `akmods`).
 - Read `docs/design.md` before making architectural decisions.
 - **No BlueBuild, no BuildStream, no GNOME Shell.** Images are built with plain `Containerfile`s, RPMs, and `bootc`.
 - **GitHub-native:** Use `.github/workflows/`, GitHub Container Registry (`ghcr.io/kll/glos/...`), and GitHub Actions OIDC/Cosign. Pin GitHub Actions by full 40-hex commit SHA and container images by `@sha256:` digest.
-- Keep `main` aligned with `docs/design.md`; keep build-only bind-mounted Fedora 44 repos rather than splitting out a separate OCI package-factory repo unless one of the explicit triggers in `docs/design.md` fires.
+- Keep `main` aligned with `docs/design.md`; use Fedora 45's built-in repos plus bind-mounted third-party repos (`google-chrome`, `tailscale`, `nvidia-container-toolkit`) rather than splitting out a separate OCI package-factory repo unless needed.
 
 # Build & Layer Discipline
 
@@ -22,7 +22,7 @@
 
 # Upstream & Documentation
 
-- Fedora Hummingbird and `projectbluefin/utah` are pre-alpha and move fast. Verify current `projectbluefin/utah`, Hummingbird, `bootc`, and COSMIC packaging conventions against upstream before assuming from memory.
+- Fedora `bootc`, `ublue-os/akmods`, `bootc`, and COSMIC packaging conventions move fast. Verify current upstream conventions before assuming from memory.
 - Prefer short inline comments in `Containerfile`, `Justfile`, and scripts to explain non-obvious workarounds or upstream issues. Only add standalone docs in `docs/` when a topic needs longer explanation.
 
 # Git & Pull Requests

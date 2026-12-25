@@ -1,4 +1,15 @@
-# Gelatinous OS (Fedora Hummingbird + COSMIC) — Design Notes
+# Gelatinous OS — Design Notes
+
+> [!NOTE]
+> **Current base (updated 2026-12-23):** Gelatinous OS now builds directly on
+> **Fedora 45 `bootc`** (`quay.io/fedora/fedora-bootc:45`) with matching
+> `ghcr.io/ublue-os/akmods:ogc-45` / `akmods-nvidia-open:ogc-45`, native Fedora
+> 45 `oo7` packages, `firewalld`, and `registry.fedoraproject.org/fedora:45` as
+> the installer builder. Hummingbird-specific workarounds (`oo7-builder`,
+> `gelatinous-hummingbird-fixes.cil`, `.hum*` guards, `fedora-44.repo`, and the
+> `gnome-setup` `libxml2.so.16` `patchelf` patch) have been removed. The
+> sections below document the original architecture and Milestones 1–3B
+> historical findings on Fedora Hummingbird + Fedora 44.
 
 Research notes and target architecture for a custom COSMIC `bootc` operating
 system modeled on Project Bluefin's **Utahraptor** (`projectbluefin/utah` +

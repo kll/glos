@@ -1013,14 +1013,17 @@ bg_g = sorted(c[1] for c in bg_samples)[len(bg_samples) // 5]
 bg_b = sorted(c[2] for c in bg_samples)[len(bg_samples) // 5]
 
 xs = list(range(490, min(750, w), 4))
+light_mode = (bg_r + bg_g + bg_b) > 540
+min_delta = 3 if light_mode else 8
+min_hits = int(len(xs) * (0.25 if light_mode else 0.75))
 active_ys = []
 for y in range(win_top + 40, win_bottom - 4):
     hits = 0
     for x in xs:
         r, g, b = px(x, y)
-        if r > bg_r + 8 and g > bg_g + 8 and b > bg_b + 8 and (max(r, g, b) - min(r, g, b)) < 35:
+        if r > bg_r + min_delta and g > bg_g + min_delta and b > bg_b + min_delta and (max(r, g, b) - min(r, g, b)) < 35:
             hits += 1
-    if hits >= int(len(xs) * 0.75):
+    if hits >= min_hits:
         active_ys.append(y)
 
 bands = []

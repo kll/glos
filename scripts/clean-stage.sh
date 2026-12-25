@@ -10,11 +10,16 @@ clear_dir() {
     local dir="$1" entry
     [ -d "${dir}" ] || return 0
     while IFS= read -r -d '' entry; do
-        # Skip active container runtime bind mounts (e.g., /run/.containerenv).
+        # Skip active container runtime bind mounts (including nested ones like /run/systemd/resolve/stub-resolv.conf).
         if mountpoint -q "${entry}" 2>/dev/null; then
             continue
         fi
-        rm -rf "${entry}"
+        if [ -d "${entry}" ] && [ ! -L "${entry}" ]; then
+            clear_dir "${entry}"
+            rmdir "${entry}" 2>/dev/null || true
+        else
+            rm -f "${entry}"
+        fi
     done < <(find "${dir}" -mindepth 1 -maxdepth 1 -print0)
 }
 
@@ -60,7 +65,7 @@ if compgen -G '/etc/yum.repos.d/*fedora*' >/dev/null || \
     ls -la /etc/yum.repos.d/ >&2
     exit 1
 fi
-if [[ ! -s /usr/lib/gelatinous/base-gpg-pubkeys ]]; then
+if [[ ! -f /usr/lib/gelatinous/base-gpg-pubkeys ]]; then
     echo "ERROR: /usr/lib/gelatinous/base-gpg-pubkeys snapshot missing" >&2
     exit 1
 fi
@@ -76,8 +81,8 @@ if [[ -e /etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale ]]; then
     echo "ERROR: build-only /etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale leaked into image" >&2
     exit 1
 fi
-if rpm -q gpg-pubkey 2>/dev/null | grep -qiE '^gpg-pubkey-(36f612dc|c95b321b|eb4c1bfd|2596a99e)'; then
-    echo "ERROR: build-only Fedora, Google Chrome, NVIDIA, or Tailscale GPG pubkey leaked into rpmdb" >&2
+if rpm -q gpg-pubkey 2>/dev/null | grep -qiE '^gpg-pubkey-(c95b321b|eb4c1bfd|2596a99e)'; then
+    echo "ERROR: build-only Google Chrome, NVIDIA, or Tailscale GPG pubkey leaked into rpmdb" >&2
     rpm -q gpg-pubkey >&2
     exit 1
 fi

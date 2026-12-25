@@ -1,4 +1,4 @@
-# Milestone 2A common COSMIC desktop package manifest on top of Fedora Hummingbird.
+# Common COSMIC desktop package manifest on top of Fedora 45 bootc.
 # Parsed by scripts/install-packages.sh using Python stdlib tomllib.
 
 [cosmic]
@@ -37,8 +37,7 @@ packages = [
 [desktop_plumbing]
 packages = [
     "glibc-all-langpacks",
-    # Hummingbird os-minimal ships cracklib/libpwquality without dictionaries (and weak deps are off),
-    # which causes non-root passwd/pwscore dictionary checks to fail.
+    # Keep cracklib-dicts explicit because weak deps are disabled (needed for passwd/pwscore checks).
     "cracklib-dicts",
     # Runtime & compatibility shared libraries expected by prebuilt toolchains (e.g. mise node@lts / Python),
     # Homebrew bottles, AppImages, and Fedora Atomic desktops.
@@ -58,6 +57,12 @@ packages = [
     "python-pip-wheel",
     "python-unversioned-command",
     "mailcap",
+    "firewalld",
+    "oo7-daemon",
+    "oo7-portal",
+    "pam_oo7",
+    "oo7-cli",
+    "git-credential-oo7",
     "pkcs11-provider",
     "p11-kit-server",
     "crypto-policies-scripts",
@@ -185,7 +190,7 @@ packages = [
     "plymouth-system-theme",
     "plymouth-theme-spinner",
 ]
-# Note: Hummingbird os-minimal ships shadow-utils (passwd) and podman.
+# Note: fedora-bootc:45 ships shadow-utils (passwd) and podman; rpm-ostree is removed in install-packages.sh.
 
 [cli_tools]
 # ncurses, openssl, attr, and avahi-tools are listed explicitly because Hummingbird
