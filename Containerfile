@@ -1,4 +1,4 @@
-ARG BASE_IMAGE=quay.io/fedora/fedora-bootc:45@sha256:7e2f11b6594020e7af7f4f3dd81009bb150704183aacd8fb37eba15a1f847c16
+ARG BASE_IMAGE=quay.io/fedora/fedora-bootc:45@sha256:338050e7ee6a4bbe6d04814b09e8f9f66f08e213213eb4a35eea9bf759f4c9a7
 ARG BREW_IMAGE=ghcr.io/ublue-os/brew:latest@sha256:f125ff47eccf26582d808605a6ec432e9c26fd1a98f1f45658fcd29e683abd4b
 ARG COMMON_IMAGE=ghcr.io/projectbluefin/common:latest@sha256:f27d431f29f66575bbccdeb4846c0c349bc68256dc6d0dac80e6ad5b2809becd
 ARG AKMODS_IMAGE=ghcr.io/ublue-os/akmods:ogc-45@sha256:27bc19b35a8a3fade6302d8d7429c73022070387a7b694eb1cc695eaf355b5df
