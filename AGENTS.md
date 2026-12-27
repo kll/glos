@@ -1,6 +1,6 @@
 # Repo Notes
 
-- This repo builds custom **COSMIC** `bootc` OS images on top of **Fedora 45 `bootc`** (`quay.io/fedora/fedora-bootc:45`), borrowing Universal Blue tooling (`brew`, `ujust`, `uupd`, `akmods`).
+- This repo builds custom **COSMIC** `bootc` OS images on top of **Fedora 45 `bootc`** (`registry.fedoraproject.org/fedora-bootc:45`), borrowing Universal Blue tooling (`brew`, `ujust`, `uupd`, `akmods`).
 - Read `docs/design.md` before making architectural decisions.
 - **No BlueBuild, no BuildStream, no GNOME Shell.** Images are built with plain `Containerfile`s, RPMs, and `bootc`.
 - **GitHub-native:** Use `.github/workflows/`, GitHub Container Registry (`ghcr.io/kll/glos/...`), and GitHub Actions OIDC/Cosign. Pin GitHub Actions by full 40-hex commit SHA and container images by `@sha256:` digest.

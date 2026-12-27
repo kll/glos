@@ -1,6 +1,6 @@
 # Gelatinous OS
 
-Custom **COSMIC** `bootc` OS images built on **Fedora 45** (`quay.io/fedora/fedora-bootc:45`), borrowing Universal Blue tooling (`brew`, `ujust`, `uupd`, `akmods`) and hosted on GitHub (`github.com/kll/glos`, `ghcr.io/kll/glos`).
+Custom **COSMIC** `bootc` OS images built on **Fedora 45** (`registry.fedoraproject.org/fedora-bootc:45`), borrowing Universal Blue tooling (`brew`, `ujust`, `uupd`, `akmods`) and hosted on GitHub (`github.com/kll/glos`, `ghcr.io/kll/glos`).
 
 See [docs/design.md](docs/design.md) for architecture, target image flavors (`work`, `gaming`, `gaming-nvidia`), and rollout milestones.
 
