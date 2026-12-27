@@ -2,7 +2,7 @@
 
 > [!NOTE]
 > **Current base (updated 2026-12-23):** Gelatinous OS now builds directly on
-> **Fedora 45 `bootc`** (`quay.io/fedora/fedora-bootc:45`) with matching
+> **Fedora 45 `bootc`** (`registry.fedoraproject.org/fedora-bootc:45`) with matching
 > `ghcr.io/ublue-os/akmods:ogc-45` / `akmods-nvidia-open:ogc-45`, native Fedora
 > 45 `oo7` packages, `firewalld`, and `registry.fedoraproject.org/fedora:45` as
 > the installer builder. Hummingbird-specific workarounds (`oo7-builder`,
