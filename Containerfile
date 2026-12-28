@@ -1,8 +1,8 @@
 # Use registry.fedoraproject.org instead of quay.io/fedora/fedora-bootc: Quay drops
 # superseded @sha256 pins as soon as :45 moves daily, whereas Fedora's registry retains them.
-ARG BASE_IMAGE=registry.fedoraproject.org/fedora-bootc:45@sha256:5c123c97d287a0101fe4cba86b866ad2f16d2250ab7f49b6fb1a9ffe57dc17bd
+ARG BASE_IMAGE=registry.fedoraproject.org/fedora-bootc:45@sha256:84d3b4c6a7420f123f4c233fd468dc66fc9a9f0def243b7ea37c711b8e48dc82
 ARG BREW_IMAGE=ghcr.io/ublue-os/brew:latest@sha256:4f76d1863640cfadda2a9ac44a7617b44df2422f68e3c2309e6b212676307ff6
-ARG COMMON_IMAGE=ghcr.io/projectbluefin/common:latest@sha256:f27d431f29f66575bbccdeb4846c0c349bc68256dc6d0dac80e6ad5b2809becd
+ARG COMMON_IMAGE=ghcr.io/projectbluefin/common:latest@sha256:168e7e5a721b1ac782a17689e8446e8c3f9afa2c5d7e1a079a3ef3dd112b33fd
 ARG AKMODS_IMAGE=ghcr.io/ublue-os/akmods:ogc-45@sha256:27bc19b35a8a3fade6302d8d7429c73022070387a7b694eb1cc695eaf355b5df
 ARG AKMODS_NVIDIA_IMAGE=ghcr.io/ublue-os/akmods-nvidia-open:ogc-45@sha256:deabd786b1ed839a07519a50020177c1f2355131d9b76e5218d6788e3423e05e
 
