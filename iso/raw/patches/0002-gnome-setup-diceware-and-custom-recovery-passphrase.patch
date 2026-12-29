@@ -1,0 +1,1827 @@
+From: Gelatinous OS <noreply@github.com>
+Subject: [PATCH] recovery_key: support EFF Diceware and custom recovery passphrases
+
+Replace the hardcoded 64-character modhex systemd recovery key with a
+Recovery Passphrase step that keeps automatic TPM2 unlock while letting
+the user choose between:
+  - A generated 6-word EFF Large Wordlist Diceware passphrase (~77.5 bits
+    entropy before LUKS2 Argon2id stretching) with Regenerate, Copy,
+    Save to File, and a corrected black-on-white QR code (fixing upstream's
+    row-major transpose bug and adding a 4-module quiet zone), or
+  - A custom user-entered recovery passphrase (rejecting blank-only values
+    and enforcing an 8-character minimum while preserving exact bytes).
+
+Both modes enroll a standard LUKS2 password slot (Argon2id PBKDF) via
+io.systemd.CryptEnroll.Enroll and wipe the temporary empty password slot
+created during systemd-repart in the same enrollment request. Once
+enrollment begins, secret editing is locked so retries cannot silently
+mismatch what the user backed up, and transport failures reconcile via
+ListSlots without resubmitting concurrent Enroll requests.
+
+Also derive effective TPM2 auto-unlock directly from the active repart.d
+definitions written by gelatinous-live-definitions (so Secure Boot–off
+machines with TPM2 hardware properly show PassphrasePage with accurate
+copy) and use a compact layout with bottom-child controls so the page
+fits cleanly on 1280x800 displays without scrolling.
+
+diff --git a/src/interfaces/crypt_enroll.rs b/src/interfaces/crypt_enroll.rs
+index a79d9ac..942e767 100644
+--- a/src/interfaces/crypt_enroll.rs
++++ b/src/interfaces/crypt_enroll.rs
+@@ -2,7 +2,8 @@
+ 
+ mod systemd_crypt_enroll;
+ 
+-use std::cell::Cell;
++use std::cell::RefCell;
++use std::path::Path;
+ use std::sync::{Mutex, OnceLock};
+ 
+ use anyhow::{anyhow, bail, ensure};
+@@ -25,13 +26,12 @@ fn socket_path() -> &'static str {
+     SOCKET_PATH.get().map_or(DEFAULT_SOCKET_PATH, String::as_str)
+ }
+ 
+-/// The key slot of the passphrase the user chose, which must survive wiping the empty password
+-/// SysInstall enrolled.
++/// The key slot of the passphrase the user chose on PassphrasePage (when automatic TPM2
++/// unlock is unavailable), which must survive wiping the empty password SysInstall enrolled.
+ static PASSPHRASE_SLOT: Mutex<Option<i64>> = Mutex::new(None);
+ 
+-/// Whether the machine has a TPM 2.0 the installed disk can be bound to. Without one the disk
+-/// needs a passphrase to unlock at boot.
+-pub fn has_tpm2() -> bool {
++/// Whether the machine exposes a TPM 2.0 device in sysfs.
++pub fn has_tpm2_hardware() -> bool {
+     let Ok(entries) = std::fs::read_dir("/sys/class/tpm") else {
+         return false;
+     };
+@@ -41,6 +41,43 @@ pub fn has_tpm2() -> bool {
+     })
+ }
+ 
++/// Inspect active systemd-repart definitions (`*.conf`) to determine whether the
++/// installation will enroll a TPM2 keyslot (`Encrypt=...tpm2...`). Returns `None` if
++/// no definitions are present (e.g. outside live media).
++fn definitions_enroll_tpm2(dir: &Path) -> Option<bool> {
++    let entries = std::fs::read_dir(dir).ok()?;
++    let mut saw_conf = false;
++    for entry in entries.flatten() {
++        let path = entry.path();
++        if path.extension().and_then(|s| s.to_str()) != Some("conf") {
++            continue;
++        }
++        let Ok(contents) = std::fs::read_to_string(&path) else {
++            continue;
++        };
++        saw_conf = true;
++        for line in contents.lines() {
++            let trimmed = line.trim();
++            if let Some(value) = trimmed.strip_prefix("Encrypt=") {
++                if value.split('+').any(|token| token.trim() == "tpm2") {
++                    return Some(true);
++                }
++            }
++        }
++    }
++    saw_conf.then_some(false)
++}
++
++/// Whether the installed disk will have automatic TPM2 unlock enabled.
++/// Prefers the effective decision already written to the active repart definitions by
++/// `gelatinous-live-definitions` (which gates TPM2 PCR 7 enrollment on both TPM 2.0
++/// hardware and active UEFI Secure Boot), falling back to raw TPM 2.0 presence only if
++/// no definitions directory exists.
++pub fn has_tpm2() -> bool {
++    definitions_enroll_tpm2(Path::new(crate::config::REPART_DEFINITIONS_DIR))
++        .unwrap_or_else(has_tpm2_hardware)
++}
++
+ /// The LUKS2 partition on the disk we just installed to, falling back to the root partition
+ /// label of the GNOME OS definitions.
+ pub fn installed_luks_node() -> String {
+@@ -49,21 +86,48 @@ pub fn installed_luks_node() -> String {
+         .unwrap_or_else(|| "/dev/disk/by-label/root".to_string())
+ }
+ 
+-/// How far enrolling the recovery key got, so that a retry never enrolls a second key.
+-#[derive(Clone, Copy, Debug, Default)]
++type Slot = (i64, Option<EnrollMechanism>);
++
++/// How far enrolling the recovery passphrase got, so that retries neither silently swap
++/// the secret after enrollment nor submit concurrent `Enroll` calls after a transport drop.
++#[derive(Clone, Debug, Default, PartialEq)]
+ enum Enrollment {
+     #[default]
+     NotStarted,
+-    /// The request was sent, but no valid reply arrived
+-    Unconfirmed,
++    /// `Enroll` was dispatched, but transport failed before a reply arrived. Because the
++    /// Varlink socket accepts concurrent connections, retries reconcile via `ListSlots` only
++    /// and never resubmit `Enroll`.
++    Unconfirmed {
++        secret: String,
++        before_slots: Vec<Slot>,
++    },
++    /// `Enroll` completed and reported `recovery_slot` for `secret`. Retries only verify
++    /// `ListSlots` and reject any different secret.
+     Confirmed {
+         recovery_slot: i64,
++        secret: String,
++    },
++    /// Enrollment added a new password slot without wiping the temporary password slot.
++    /// Cannot be resolved by submitting another `Enroll`; fail closed.
++    PartialFailure {
++        secret: String,
+     },
+ }
+ 
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum ReconcileOutcome {
++    /// Temporary password slot(s) were wiped and exactly one new password slot appeared.
++    Confirmed(i64),
++    /// A new password slot appeared, but temporary password slot(s) are still present.
++    PartialFailure,
++    /// Slot layout has not completed the transition yet (still matches pre-enroll state or
++    /// otherwise inconclusive).
++    Unresolved,
++}
++
+ #[derive(Debug, Default)]
+ pub struct CryptEnroll {
+-    enrollment: Cell<Enrollment>,
++    enrollment: RefCell<Enrollment>,
+ }
+ 
+ impl CryptEnroll {
+@@ -71,25 +135,20 @@ impl CryptEnroll {
+         Self::default()
+     }
+ 
+-    pub async fn make_recovery_key(&self) -> anyhow::Result<String> {
+-        // TODO: Would be nice to have a demo implementation for the crytpenroll interface
+-        if crate::is_demo() {
+-            return Ok(
+-                "dehgheth-gntevib-lnlijjfc-neerulnn-nndflbbi-bdlhgvg-unvfldlv-lcrcfnbg".to_string(),
+-            );
+-        }
+-
+-        let mut connection = zlink::unix::connect(socket_path()).await?;
+-        let result = connection
+-            .make_recovery_key()
+-            .await?
+-            .map_err(|error| anyhow::anyhow!("MakeRecoveryKey failed: {error:?}"))?;
++    /// True once an enrollment attempt has been dispatched and has not been proven clean-rolled-back.
++    /// While locked, the UI must not let the user regenerate or edit the secret, while keeping
++    /// Copy / Save available for the original secret.
++    pub fn is_secret_locked(&self) -> bool {
++        !matches!(*self.enrollment.borrow(), Enrollment::NotStarted)
++    }
+ 
+-        Ok(result.recovery_key.to_string())
++    /// False once a non-retriable partial failure has been observed on disk.
++    pub fn can_retry(&self) -> bool {
++        !matches!(*self.enrollment.borrow(), Enrollment::PartialFailure { .. })
+     }
+ 
+     /// Enroll the passphrase the user chose next to the empty password SysInstall enrolled,
+-    /// which [`Self::enroll_recovery_key`] wipes later on.
++    /// which [`Self::enroll_recovery_passphrase`] wipes later on.
+     pub async fn enroll_passphrase(&self, node: &str, passphrase: &str) -> anyhow::Result<()> {
+         if crate::is_demo() {
+             info!("Not enrolling a passphrase since setup is run in demo mode");
+@@ -114,66 +173,229 @@ impl CryptEnroll {
+         Ok(())
+     }
+ 
+-    /// Enroll the recovery key, wipe the empty password SysInstall enrolled, and verify both
+-    /// against the key slots on the disk. Only a disk that can be unlocked with the recovery key
+-    /// and no longer with the empty password is a success. Can be called again after an error.
+-    pub async fn enroll_recovery_key(&self, node: &str, recovery_key: &str) -> anyhow::Result<()> {
+-        // TODO: Would be nice to have a demo implementation for the crytpenroll interface
++    /// Enroll the recovery passphrase (either Diceware-generated or user-entered) as a standard
++    /// LUKS2 password slot (Argon2id PBKDF), wipe the temporary empty password SysInstall
++    /// enrolled in the same enrollment request, and verify the resulting key slots on the disk.
++    pub async fn enroll_recovery_passphrase(
++        &self,
++        node: &str,
++        passphrase: &str,
++    ) -> anyhow::Result<()> {
+         if crate::is_demo() {
+-            info!("Not enrolling a recovery key since setup is run in demo mode");
++            info!("Not enrolling a recovery passphrase since setup is run in demo mode");
+             return Ok(());
+         }
+ 
+-        let mut connection = zlink::unix::connect(socket_path()).await?;
+         let passphrase_slot = *PASSPHRASE_SLOT.lock().unwrap();
++        let current_state = self.enrollment.borrow().clone();
+ 
+-        let recovery_slot = match self.enrollment.get() {
+-            Enrollment::Unconfirmed => {
+-                bail!("A previous recovery key enrollment could not be confirmed")
++        match current_state {
++            Enrollment::PartialFailure { .. } => {
++                bail!(
++                    "Recovery passphrase enrollment partially completed and left a temporary keyslot on {node}"
++                )
++            }
++            Enrollment::Confirmed {
++                recovery_slot,
++                secret,
++            } => {
++                ensure_same_secret(&secret, passphrase)?;
++                let mut connection = zlink::unix::connect(socket_path()).await?;
++                let slots = list_slots(&mut connection, node).await?;
++                match verify_slots(&slots, recovery_slot, passphrase_slot) {
++                    Ok(()) => Ok(()),
++                    Err(error) => {
++                        if !temporary_slots(&slots, passphrase_slot, Some(recovery_slot)).is_empty()
++                        {
++                            self.enrollment.replace(Enrollment::PartialFailure { secret });
++                        }
++                        Err(error)
++                    }
++                }
++            }
++            Enrollment::Unconfirmed {
++                secret,
++                before_slots,
++            } => {
++                ensure_same_secret(&secret, passphrase)?;
++                // Never resubmit `Enroll` after a transport error: the original request may
++                // still be running on the server. Reconcile via `ListSlots` only.
++                let mut connection = zlink::unix::connect(socket_path()).await?;
++                let current_slots = list_slots(&mut connection, node).await?;
++                match reconcile_unconfirmed(&before_slots, &current_slots, passphrase_slot) {
++                    ReconcileOutcome::Confirmed(recovery_slot) => {
++                        self.enrollment.replace(Enrollment::Confirmed {
++                            recovery_slot,
++                            secret,
++                        });
++                        verify_slots(&current_slots, recovery_slot, passphrase_slot)
++                    }
++                    ReconcileOutcome::PartialFailure => {
++                        self.enrollment.replace(Enrollment::PartialFailure { secret });
++                        bail!(
++                            "Recovery passphrase enrollment partially completed on {node} without wiping the temporary password slot"
++                        )
++                    }
++                    ReconcileOutcome::Unresolved => {
++                        bail!(
++                            "A previous recovery passphrase enrollment on {node} has not been confirmed yet"
++                        )
++                    }
++                }
+             }
+-            Enrollment::Confirmed { recovery_slot } => recovery_slot,
+             Enrollment::NotStarted => {
+-                // TODO: Use empty slot once https://github.com/systemd/systemd/pull/42645 is merged
+-                let wipe_slots =
+-                    temporary_slots(&list_slots(&mut connection, node).await?, passphrase_slot);
++                let mut connection = zlink::unix::connect(socket_path()).await?;
++                let before_slots = list_slots(&mut connection, node).await?;
++                let wipe_slots = temporary_slots(&before_slots, passphrase_slot, None);
+                 ensure!(!wipe_slots.is_empty(), "No temporary password slot on {node}");
+ 
+-                // A lost reply may mean that the key was enrolled
+-                self.enrollment.set(Enrollment::Unconfirmed);
+-                let reply = connection
++                // Lock state before sending the request in case the reply is lost in transit.
++                self.enrollment.replace(Enrollment::Unconfirmed {
++                    secret: passphrase.to_string(),
++                    before_slots: before_slots.clone(),
++                });
++
++                let enroll_result = connection
+                     .enroll(
+                         node,                       // node
+-                        &EnrollMechanism::Recovery, // mechanism
+-                        Some(recovery_key),         // recovery_key
++                        &EnrollMechanism::Password, // mechanism
++                        None,                       // recovery_key
+                         // We enroll an empty password via SysInstall
+                         Some(""),                  // unlock_password
+-                        None,                      // password
++                        Some(passphrase),          // password
+                         Some(wipe_slots.as_ref()), // wipe_slots
+                     )
+-                    .await?
+-                    .map_err(|error| anyhow!("Enroll on {node} failed: {error:?}"))?;
+-
+-                ensure!(
+-                    reply.recovery_key == Some(recovery_key),
+-                    "CryptEnroll returned a different recovery key"
+-                );
+-                let recovery_slot = reply
+-                    .slot
+-                    .ok_or_else(|| anyhow!("CryptEnroll did not report the recovery key slot"))?;
+-                self.enrollment.set(Enrollment::Confirmed { recovery_slot });
+-                recovery_slot
++                    .await;
++
++                let recovery_slot = match enroll_result {
++                    Ok(Ok(reply)) => {
++                        let recovery_slot = reply.slot.ok_or_else(|| {
++                            anyhow!("CryptEnroll did not report the recovery passphrase slot")
++                        })?;
++                        self.enrollment.replace(Enrollment::Confirmed {
++                            recovery_slot,
++                            secret: passphrase.to_string(),
++                        });
++                        recovery_slot
++                    }
++                    Ok(Err(error)) => {
++                        // Server explicitly replied and terminated this request. Check whether
++                        // the disk was left untouched so definite pre-enroll failures stay
++                        // cleanly retriable while partial writes fail closed.
++                        if let Ok(mut check_conn) = zlink::unix::connect(socket_path()).await {
++                            if let Ok(after_slots) = list_slots(&mut check_conn, node).await {
++                                match reconcile_after_server_error(&before_slots, &after_slots) {
++                                    ServerErrorOutcome::Unchanged => {
++                                        self.enrollment.replace(Enrollment::NotStarted);
++                                    }
++                                    ServerErrorOutcome::PartialFailure => {
++                                        self.enrollment.replace(Enrollment::PartialFailure {
++                                            secret: passphrase.to_string(),
++                                        });
++                                    }
++                                }
++                            }
++                        }
++                        bail!("Enroll on {node} failed: {error:?}");
++                    }
++                    Err(error) => {
++                        // Transport failure: leave in `Unconfirmed` with secret locked.
++                        return Err(error.into());
++                    }
++                };
++
++                let after_slots = list_slots(&mut connection, node).await?;
++                match verify_slots(&after_slots, recovery_slot, passphrase_slot) {
++                    Ok(()) => Ok(()),
++                    Err(error) => {
++                        if !temporary_slots(&after_slots, passphrase_slot, Some(recovery_slot))
++                            .is_empty()
++                        {
++                            self.enrollment.replace(Enrollment::PartialFailure {
++                                secret: passphrase.to_string(),
++                            });
++                        }
++                        Err(error)
++                    }
++                }
+             }
+-        };
++        }
++    }
++}
+ 
+-        verify_slots(
+-            &list_slots(&mut connection, node).await?,
+-            recovery_slot,
+-            passphrase_slot,
+-        )
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum ServerErrorOutcome {
++    Unchanged,
++    PartialFailure,
++}
++
++fn ensure_same_secret(locked_secret: &str, candidate: &str) -> anyhow::Result<()> {
++    ensure!(
++        locked_secret == candidate,
++        "Cannot change the recovery passphrase after enrollment has started"
++    );
++    Ok(())
++}
++
++fn new_password_slots(
++    before_slots: &[Slot],
++    current_slots: &[Slot],
++    passphrase_slot: Option<i64>,
++) -> Vec<i64> {
++    current_slots
++        .iter()
++        .filter(|(slot, kind)| {
++            *kind == Some(EnrollMechanism::Password)
++                && Some(*slot) != passphrase_slot
++                && !before_slots.iter().any(|(b, _)| b == slot)
++        })
++        .map(|(slot, _)| *slot)
++        .collect()
++}
++
++fn reconcile_unconfirmed(
++    before_slots: &[Slot],
++    current_slots: &[Slot],
++    passphrase_slot: Option<i64>,
++) -> ReconcileOutcome {
++    let before_temp = temporary_slots(before_slots, passphrase_slot, None);
++    let added = new_password_slots(before_slots, current_slots, passphrase_slot);
++    let remaining_temp: Vec<i64> = current_slots
++        .iter()
++        .filter(|(slot, kind)| {
++            *kind == Some(EnrollMechanism::Password) && before_temp.contains(slot)
++        })
++        .map(|(slot, _)| *slot)
++        .collect();
++
++    if added.len() == 1 && remaining_temp.is_empty() {
++        let new_slot = added[0];
++        if verify_slots(current_slots, new_slot, passphrase_slot).is_ok() {
++            return ReconcileOutcome::Confirmed(new_slot);
++        }
++    }
++
++    if !added.is_empty() && !remaining_temp.is_empty() {
++        return ReconcileOutcome::PartialFailure;
+     }
++
++    ReconcileOutcome::Unresolved
+ }
+ 
+-type Slot = (i64, Option<EnrollMechanism>);
++fn same_slot_set(a: &[Slot], b: &[Slot]) -> bool {
++    if a.len() != b.len() {
++        return false;
++    }
++    a.iter().all(|slot| b.contains(slot))
++}
++
++fn reconcile_after_server_error(before_slots: &[Slot], after_slots: &[Slot]) -> ServerErrorOutcome {
++    if same_slot_set(before_slots, after_slots) {
++        ServerErrorOutcome::Unchanged
++    } else {
++        ServerErrorOutcome::PartialFailure
++    }
++}
+ 
+ async fn list_slots(
+     connection: &mut zlink::unix::Connection,
+@@ -197,12 +419,18 @@ async fn list_slots(
+     Ok(slots)
+ }
+ 
+-/// The password slots that are not the passphrase the user chose.
+-fn temporary_slots(slots: &[Slot], passphrase_slot: Option<i64>) -> Vec<i64> {
++/// The password slots that are neither the boot passphrase nor the enrolled recovery passphrase.
++fn temporary_slots(
++    slots: &[Slot],
++    passphrase_slot: Option<i64>,
++    recovery_slot: Option<i64>,
++) -> Vec<i64> {
+     slots
+         .iter()
+         .filter(|(slot, kind)| {
+-            *kind == Some(EnrollMechanism::Password) && Some(*slot) != passphrase_slot
++            *kind == Some(EnrollMechanism::Password)
++                && Some(*slot) != passphrase_slot
++                && Some(*slot) != recovery_slot
+         })
+         .map(|(slot, _)| *slot)
+         .collect()
+@@ -214,11 +442,11 @@ fn verify_slots(
+     passphrase_slot: Option<i64>,
+ ) -> anyhow::Result<()> {
+     ensure!(
+-        slots.contains(&(recovery_slot, Some(EnrollMechanism::Recovery))),
+-        "The recovery key is not on the disk"
++        slots.contains(&(recovery_slot, Some(EnrollMechanism::Password))),
++        "The recovery passphrase is not on the disk"
+     );
+     ensure!(
+-        temporary_slots(slots, passphrase_slot).is_empty(),
++        temporary_slots(slots, passphrase_slot, Some(recovery_slot)).is_empty(),
+         "The temporary password is still on the disk"
+     );
+     if let Some(slot) = passphrase_slot {
+@@ -233,29 +461,141 @@ fn verify_slots(
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use std::fs;
++    use std::time::{SystemTime, UNIX_EPOCH};
+ 
+     const PASSWORD: Option<EnrollMechanism> = Some(EnrollMechanism::Password);
+-    const RECOVERY: Option<EnrollMechanism> = Some(EnrollMechanism::Recovery);
+     const TPM2: Option<EnrollMechanism> = Some(EnrollMechanism::Tpm2);
+ 
+     #[test]
+     fn only_the_temporary_password_is_wiped() {
+         let slots = [(0, PASSWORD), (1, TPM2), (2, PASSWORD)];
+-        assert_eq!(temporary_slots(&slots, Some(2)), [0]);
+-        assert_eq!(temporary_slots(&slots, None), [0, 2]);
++        assert_eq!(temporary_slots(&slots, Some(2), None), [0]);
++        assert_eq!(temporary_slots(&slots, None, Some(2)), [0]);
++        assert_eq!(temporary_slots(&slots, None, None), [0, 2]);
+     }
+ 
+     #[test]
+-    fn a_disk_needs_the_recovery_key_and_no_temporary_password() {
+-        assert!(verify_slots(&[(1, TPM2), (2, RECOVERY)], 2, None).is_ok());
+-        assert!(verify_slots(&[(1, PASSWORD), (2, RECOVERY)], 2, Some(1)).is_ok());
+-        // Recovery key missing, or in another slot
++    fn a_disk_needs_the_recovery_passphrase_and_no_temporary_password() {
++        assert!(verify_slots(&[(1, TPM2), (2, PASSWORD)], 2, None).is_ok());
++        assert!(verify_slots(&[(1, PASSWORD), (2, PASSWORD)], 2, Some(1)).is_ok());
++        // Recovery passphrase missing, or in another slot
+         assert!(verify_slots(&[(1, TPM2)], 2, None).is_err());
+-        assert!(verify_slots(&[(3, RECOVERY)], 2, None).is_err());
++        assert!(verify_slots(&[(3, PASSWORD)], 2, None).is_err());
+         // Temporary password left
+-        assert!(verify_slots(&[(0, PASSWORD), (2, RECOVERY)], 2, None).is_err());
+-        assert!(verify_slots(&[(0, PASSWORD), (1, PASSWORD), (2, RECOVERY)], 2, Some(1)).is_err());
+-        // The user's passphrase is gone
+-        assert!(verify_slots(&[(2, RECOVERY)], 2, Some(1)).is_err());
++        assert!(verify_slots(&[(0, PASSWORD), (2, PASSWORD)], 2, None).is_err());
++        assert!(verify_slots(&[(0, PASSWORD), (1, PASSWORD), (2, PASSWORD)], 2, Some(1)).is_err());
++        // The user's boot passphrase is gone
++        assert!(verify_slots(&[(2, PASSWORD)], 2, Some(1)).is_err());
++    }
++
++    #[test]
++    fn confirmed_enrollment_locks_secret_and_rejects_changes() {
++        let enroll = CryptEnroll::new();
++        assert!(!enroll.is_secret_locked());
++        assert!(enroll.can_retry());
++
++        enroll.enrollment.replace(Enrollment::Confirmed {
++            recovery_slot: 2,
++            secret: "alpha-bravo-charlie-delta-echo-foxtrot".to_string(),
++        });
++        assert!(enroll.is_secret_locked());
++        assert!(enroll.can_retry());
++        assert!(ensure_same_secret(
++            "alpha-bravo-charlie-delta-echo-foxtrot",
++            "alpha-bravo-charlie-delta-echo-foxtrot"
++        )
++        .is_ok());
++        assert!(ensure_same_secret(
++            "alpha-bravo-charlie-delta-echo-foxtrot",
++            "different-passphrase-secret"
++        )
++        .is_err());
++    }
++
++    #[test]
++    fn unconfirmed_reconciliation_handles_completed_partial_and_pending_states() {
++        let before = [(0, PASSWORD), (1, TPM2)];
++        // Completed: temp slot 0 wiped and slot 2 added
++        assert_eq!(
++            reconcile_unconfirmed(&before, &[(1, TPM2), (2, PASSWORD)], None),
++            ReconcileOutcome::Confirmed(2)
++        );
++        // Partial failure: slot 2 added but temp slot 0 still present
++        assert_eq!(
++            reconcile_unconfirmed(&before, &[(0, PASSWORD), (1, TPM2), (2, PASSWORD)], None),
++            ReconcileOutcome::PartialFailure
++        );
++        // Still pending or never wrote: must stay Unresolved (never auto-resubmit)
++        assert_eq!(
++            reconcile_unconfirmed(&before, &[(0, PASSWORD), (1, TPM2)], None),
++            ReconcileOutcome::Unresolved
++        );
++
++        // Non-TPM2 machine with boot passphrase in slot 1
++        let before_no_tpm = [(0, PASSWORD), (1, PASSWORD)];
++        assert_eq!(
++            reconcile_unconfirmed(&before_no_tpm, &[(1, PASSWORD), (2, PASSWORD)], Some(1)),
++            ReconcileOutcome::Confirmed(2)
++        );
++        assert_eq!(
++            reconcile_unconfirmed(
++                &before_no_tpm,
++                &[(0, PASSWORD), (1, PASSWORD), (2, PASSWORD)],
++                Some(1)
++            ),
++            ReconcileOutcome::PartialFailure
++        );
++    }
++
++    #[test]
++    fn server_error_resets_only_when_slots_are_unchanged() {
++        let before = [(0, PASSWORD), (1, TPM2)];
++        assert_eq!(
++            reconcile_after_server_error(&before, &[(1, TPM2), (0, PASSWORD)]),
++            ServerErrorOutcome::Unchanged
++        );
++        assert_eq!(
++            reconcile_after_server_error(&before, &[(0, PASSWORD), (1, TPM2), (2, PASSWORD)]),
++            ServerErrorOutcome::PartialFailure
++        );
++    }
++
++    #[test]
++    fn partial_failure_locks_secret_and_disables_retry() {
++        let enroll = CryptEnroll::new();
++        enroll.enrollment.replace(Enrollment::PartialFailure {
++            secret: "alpha-bravo-charlie-delta-echo-foxtrot".to_string(),
++        });
++        assert!(enroll.is_secret_locked());
++        assert!(!enroll.can_retry());
++    }
++
++    #[test]
++    fn definitions_enroll_tpm2_tracks_repart_files() {
++        let nanos = SystemTime::now()
++            .duration_since(UNIX_EPOCH)
++            .unwrap()
++            .as_nanos();
++        let dir = std::env::temp_dir().join(format!("gnome-setup-repart-test-{nanos}"));
++        fs::create_dir_all(&dir).unwrap();
++
++        assert_eq!(definitions_enroll_tpm2(&dir), None);
++
++        fs::write(
++            dir.join("04-copy.conf"),
++            "[Partition]\nType=root\nEncrypt=key-file\n",
++        )
++        .unwrap();
++        assert_eq!(definitions_enroll_tpm2(&dir), Some(false));
++
++        fs::write(
++            dir.join("04-copy.conf"),
++            "[Partition]\nType=root\nEncrypt=key-file+tpm2\nTPM2PCRs=7\n",
++        )
++        .unwrap();
++        assert_eq!(definitions_enroll_tpm2(&dir), Some(true));
++
++        let _ = fs::remove_dir_all(&dir);
+     }
+ }
+diff --git a/src/interfaces/crypt_enroll/systemd_crypt_enroll.rs b/src/interfaces/crypt_enroll/systemd_crypt_enroll.rs
+index 46a5c1b..5fbcd3e 100644
+--- a/src/interfaces/crypt_enroll/systemd_crypt_enroll.rs
++++ b/src/interfaces/crypt_enroll/systemd_crypt_enroll.rs
+@@ -52,6 +52,7 @@ pub struct ListSlotsOutput {
+ }
+ 
+ /// Output parameters for the MakeRecoveryKey method.
++#[allow(dead_code)]
+ #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+ pub struct MakeRecoveryKeyOutput<'a> {
+     #[serde(borrow)]
+diff --git a/src/interfaces/mod.rs b/src/interfaces/mod.rs
+index 117f9c4..060cf98 100644
+--- a/src/interfaces/mod.rs
++++ b/src/interfaces/mod.rs
+@@ -6,7 +6,9 @@ mod shutdown;
+ mod sysinstall;
+ mod systemd_manager;
+ 
+-pub use crypt_enroll::{has_tpm2, installed_luks_node, set_crypt_enroll_socket, CryptEnroll};
++pub use crypt_enroll::{
++    has_tpm2, has_tpm2_hardware, installed_luks_node, set_crypt_enroll_socket, CryptEnroll,
++};
+ pub use localed::LocaledProxy;
+ pub use shutdown::Shutdown;
+ pub use sysinstall::{
+diff --git a/src/page/installer/disk/confirm.rs b/src/page/installer/disk/confirm.rs
+index 4014c95..deef5d1 100644
+--- a/src/page/installer/disk/confirm.rs
++++ b/src/page/installer/disk/confirm.rs
+@@ -10,7 +10,7 @@ fn with_encryption(body: String) -> String {
+         return body;
+     }
+     let encryption = if crate::interfaces::encrypt_disk() {
+-        gettext("The disk will be encrypted, and you will need to save a recovery key.")
++        gettext("The disk will be encrypted, and you will set up a recovery passphrase.")
+     } else {
+         gettext("The disk will not be encrypted.")
+     };
+diff --git a/src/page/installer/disk/select.rs b/src/page/installer/disk/select.rs
+index fc281c9..eaa104b 100644
+--- a/src/page/installer/disk/select.rs
++++ b/src/page/installer/disk/select.rs
+@@ -139,9 +139,9 @@ mod imp {
+             // A rebuilt page keeps the choice
+             self.encrypt_row.set_active(crate::interfaces::encrypt_disk());
+             self.encrypt_row.set_subtitle(&if crate::interfaces::has_tpm2() {
+-                gettext("Protects your files if this device is lost or stolen. A recovery key is shown after the installation, which you must save.")
++                gettext("Protects your files if this device is lost or stolen. A recovery passphrase is set up after the installation.")
+             } else {
+-                gettext("Protects your files if this device is lost or stolen. You choose a passphrase to unlock the disk at startup, and a recovery key is shown after the installation, which you must save.")
++                gettext("Protects your files if this device is lost or stolen. You choose a passphrase to unlock the disk at startup, and set up a recovery passphrase after the installation.")
+             });
+             self.encrypt_row.connect_active_notify(|row| {
+                 crate::interfaces::set_encrypt_disk(row.is_active());
+diff --git a/src/page/passphrase/mod.rs b/src/page/passphrase/mod.rs
+index f63d29d..b07459f 100644
+--- a/src/page/passphrase/mod.rs
++++ b/src/page/passphrase/mod.rs
+@@ -2,6 +2,7 @@
+ 
+ use adw::prelude::*;
+ use adw::subclass::prelude::*;
++use formatx::formatx;
+ use gettextrs::gettext;
+ use gtk::glib;
+ use log::warn;
+@@ -16,7 +17,7 @@ glib::wrapper! {
+ }
+ 
+ impl PassphrasePage {
+-    /// Only machines without a TPM 2.0 need a passphrase: with one, the disk unlocks itself.
++    /// Only machines without active TPM 2.0 auto-unlock need a boot passphrase.
+     /// An unencrypted disk needs none at all.
+     pub fn new() -> Option<Self> {
+         if crate::interfaces::has_tpm2() || !crate::interfaces::encrypt_disk() {
+@@ -35,6 +36,8 @@ mod imp {
+     #[derive(Debug, Default, gtk::CompositeTemplate)]
+     #[template(file = "src/page/passphrase/page.blp")]
+     pub struct PassphrasePage {
++        #[template_child]
++        status_page: TemplateChild<adw::StatusPage>,
+         #[template_child]
+         passphrase_row: TemplateChild<adw::PasswordEntryRow>,
+         #[template_child]
+@@ -60,8 +63,25 @@ mod imp {
+         }
+     }
+ 
+-    impl ObjectImpl for PassphrasePage {}
+-    impl WidgetImpl for PassphrasePage {}
++    impl ObjectImpl for PassphrasePage {
++        fn constructed(&self) {
++            self.parent_constructed();
++            let template = if crate::interfaces::has_tpm2_hardware() {
++                gettext("Automatic disk unlock is disabled because UEFI Secure Boot is off. Enter this passphrase each time {os_name} starts. The recovery passphrase on the next page unlocks the disk too.")
++            } else {
++                gettext("This computer has no security chip (TPM) to unlock its disk automatically. Enter this passphrase each time {os_name} starts. The recovery passphrase on the next page unlocks the disk too.")
++            };
++            let os_name = osinfo::name();
++            let description = formatx!(template, os_name = os_name).unwrap();
++            self.status_page.set_description(Some(&description));
++        }
++    }
++    impl WidgetImpl for PassphrasePage {
++        fn map(&self) {
++            self.parent_map();
++            self.passphrase_row.grab_focus();
++        }
++    }
+     impl NavigationPageImpl for PassphrasePage {}
+     impl BasePageImpl for PassphrasePage {}
+ 
+@@ -79,6 +99,11 @@ mod imp {
+             let matches = passphrase == confirm;
+ 
+             self.error_label.set_visible(false);
++            if !passphrase.is_empty() && passphrase.trim().is_empty() {
++                self.show_error(&gettext("The passphrase cannot be blank."));
++                self.obj().set_ready(false);
++                return;
++            }
+             if !matches && !confirm.is_empty() {
+                 self.show_error(&gettext("The passphrases do not match."));
+             }
+diff --git a/src/page/passphrase/page.blp b/src/page/passphrase/page.blp
+index 2c02454..2346737 100644
+--- a/src/page/passphrase/page.blp
++++ b/src/page/passphrase/page.blp
+@@ -9,9 +9,9 @@ template $SetupPassphrasePage : $SetupBasePage {
+   ready: false;
+   next => $next() swapped;
+ 
+-  child: Adw.StatusPage {
++  child: Adw.StatusPage status_page {
+     title: _("Choose a Disk Passphrase");
+-    description: bind $apply_osinfo(_("This computer has no security chip (TPM) to unlock its disk automatically. Enter this passphrase each time {os_name} starts. The recovery key on the next page unlocks the disk too.")) as <string>;
++    description: bind $apply_osinfo(_("This computer has no security chip (TPM) to unlock its disk automatically. Enter this passphrase each time {os_name} starts. The recovery passphrase on the next page unlocks the disk too.")) as <string>;
+     icon-name: "dialog-password-symbolic";
+ 
+     Gtk.Box {
+diff --git a/src/page/recovery_key/diceware.rs b/src/page/recovery_key/diceware.rs
+new file mode 100644
+index 0000000..79df313
+--- /dev/null
++++ b/src/page/recovery_key/diceware.rs
+@@ -0,0 +1,116 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++
++use std::fs::File;
++use std::io::{self, Read};
++use std::sync::OnceLock;
++
++/// Official EFF Large Wordlist (7,776 words, 12.92 bits/word).
++/// Copied into this directory during the installer container build from
++/// `iso/raw/data/eff_large_wordlist.txt`.
++const WORDLIST_RAW: &str = include_str!("eff_large_wordlist.txt");
++
++/// 6 words from the 7,776-word EFF Large Wordlist gives ~77.5 bits of entropy
++/// before LUKS2 Argon2id key stretching.
++pub const WORD_COUNT: usize = 6;
++
++const EXPECTED_WORDLIST_LEN: usize = 7776;
++
++pub fn wordlist() -> &'static [&'static str] {
++    static WORDS: OnceLock<Vec<&'static str>> = OnceLock::new();
++    WORDS.get_or_init(|| {
++        let words: Vec<&'static str> = WORDLIST_RAW
++            .lines()
++            .filter_map(|line| {
++                let mut parts = line.split_whitespace();
++                match (parts.next(), parts.next()) {
++                    (Some(_dice), Some(word)) => Some(word),
++                    (Some(word), None) => Some(word),
++                    _ => None,
++                }
++            })
++            .collect();
++        assert_eq!(
++            words.len(),
++            EXPECTED_WORDLIST_LEN,
++            "EFF Large Wordlist must contain {EXPECTED_WORDLIST_LEN} words"
++        );
++        words
++    })
++}
++
++/// Generate `count` uniformly random Diceware words using `/dev/urandom` with
++/// rejection sampling to avoid modulo bias.
++pub fn generate_words(count: usize) -> io::Result<Vec<&'static str>> {
++    let words = wordlist();
++    let n = words.len() as u32;
++    let limit = (65_536u32 / n) * n;
++
++    let mut urandom = File::open("/dev/urandom")?;
++    let mut chosen = Vec::with_capacity(count);
++    let mut buf = [0u8; 2];
++
++    while chosen.len() < count {
++        urandom.read_exact(&mut buf)?;
++        let val = u16::from_le_bytes(buf) as u32;
++        if val < limit {
++            chosen.push(words[(val % n) as usize]);
++        }
++    }
++
++    Ok(chosen)
++}
++
++/// Generate a hyphen-separated Diceware passphrase along with its individual words.
++pub fn generate_passphrase() -> io::Result<(String, Vec<&'static str>)> {
++    let words = generate_words(WORD_COUNT)?;
++    let passphrase = words.join("-");
++    Ok((passphrase, words))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::collections::HashSet;
++
++    #[test]
++    fn eff_large_wordlist_has_7776_unique_words() {
++        let words = wordlist();
++        assert_eq!(words.len(), 7776);
++        let unique: HashSet<&str> = words.iter().copied().collect();
++        assert_eq!(unique.len(), 7776);
++        for word in words {
++            assert!(!word.is_empty());
++            assert!(
++                word.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
++                "unexpected character in wordlist entry: {word}"
++            );
++        }
++    }
++
++    #[test]
++    fn rejection_sampling_limit_is_unbiased() {
++        let n = wordlist().len() as u32;
++        let limit = (65_536u32 / n) * n;
++        assert_eq!(limit % n, 0);
++        assert!(limit <= 65_536);
++        assert!(limit + n > 65_536);
++    }
++
++    #[test]
++    fn generate_passphrase_uses_six_valid_words() {
++        let valid: HashSet<&str> = wordlist().iter().copied().collect();
++        let (passphrase, words) = generate_passphrase().expect("urandom should succeed");
++        assert_eq!(words.len(), WORD_COUNT);
++        assert_eq!(passphrase, words.join("-"));
++        for word in &words {
++            assert!(valid.contains(word), "word not in EFF wordlist: {word}");
++        }
++    }
++
++    #[test]
++    fn consecutive_passphrases_are_distinct() {
++        let (a, _) = generate_passphrase().unwrap();
++        let (b, _) = generate_passphrase().unwrap();
++        assert_ne!(a, b);
++    }
++}
+diff --git a/src/page/recovery_key/mod.rs b/src/page/recovery_key/mod.rs
+index d9fd0e9..7971687 100644
+--- a/src/page/recovery_key/mod.rs
++++ b/src/page/recovery_key/mod.rs
+@@ -1,7 +1,10 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later */
+ 
++mod diceware;
+ mod qr_code;
+ 
++use std::cell::{Cell, OnceCell, RefCell};
++
+ use adw::prelude::*;
+ use adw::subclass::prelude::*;
+ 
+@@ -13,6 +16,38 @@ use log::warn;
+ use crate::osinfo::OsInfoCallbacks;
+ use crate::page::base::{BasePage, BasePageExt, BasePageImpl};
+ 
++/// Minimum length (in Unicode scalar values) for a user-entered custom recovery passphrase.
++pub const MIN_CUSTOM_PASSPHRASE_CHARS: usize = 8;
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum CustomPassphraseValidation {
++    Empty,
++    BlankOnly,
++    TooShort,
++    Incomplete,
++    Mismatch,
++    Valid,
++}
++
++fn validate_custom_passphrase(passphrase: &str, confirm: &str) -> CustomPassphraseValidation {
++    if passphrase.is_empty() {
++        return CustomPassphraseValidation::Empty;
++    }
++    if passphrase.trim().is_empty() {
++        return CustomPassphraseValidation::BlankOnly;
++    }
++    if passphrase.chars().count() < MIN_CUSTOM_PASSPHRASE_CHARS {
++        return CustomPassphraseValidation::TooShort;
++    }
++    if confirm.is_empty() {
++        return CustomPassphraseValidation::Incomplete;
++    }
++    if passphrase != confirm {
++        return CustomPassphraseValidation::Mismatch;
++    }
++    CustomPassphraseValidation::Valid
++}
++
+ glib::wrapper! {
+     pub struct RecoveryKeyPage(ObjectSubclass<imp::RecoveryKeyPage>)
+         @extends gtk::Widget, adw::NavigationPage, BasePage,
+@@ -20,22 +55,21 @@ glib::wrapper! {
+ }
+ 
+ impl RecoveryKeyPage {
+-    /// Only an encrypted disk has a recovery key.
++    /// Only an encrypted disk needs a recovery passphrase.
+     pub fn new() -> Option<Self> {
+         crate::interfaces::encrypt_disk().then(glib::Object::new)
+     }
+ }
+ 
+-/// How a screen reader reads the recovery key: group by group, letter by letter.
+-/// `group` has a `{number}` and a `{letters}` placeholder.
+-fn spoken_recovery_key(recovery_key: &str, group: &str) -> String {
+-    recovery_key
+-        .split('-')
++/// How a screen reader reads the generated Diceware passphrase word by word.
++/// `word_template` has `{number}` and `{word}` placeholders.
++fn spoken_recovery_passphrase(words: &[&str], word_template: &str) -> String {
++    words
++        .iter()
+         .enumerate()
+-        .map(|(index, letters)| {
++        .map(|(index, word)| {
+             let number = index + 1;
+-            let letters = letters.chars().map(String::from).collect::<Vec<_>>().join(" ");
+-            formatx!(group, number = number, letters = letters).unwrap()
++            formatx!(word_template, number = number, word = word).unwrap()
+         })
+         .collect::<Vec<_>>()
+         .join(". ")
+@@ -45,17 +79,20 @@ mod imp {
+     use super::*;
+ 
+     use crate::interfaces::CryptEnroll;
+-    use std::cell::OnceCell;
+ 
+     #[derive(Debug, Default, gtk::CompositeTemplate)]
+     #[template(file = "src/page/recovery_key/recovery_key_page.blp")]
+     pub struct RecoveryKeyPage {
+         #[template_child]
+-        recovery_key_label: TemplateChild<gtk::Label>,
++        generated_mode_btn: TemplateChild<gtk::ToggleButton>,
+         #[template_child]
+-        confirm_btn: TemplateChild<gtk::CheckButton>,
++        custom_mode_btn: TemplateChild<gtk::ToggleButton>,
+         #[template_child]
+-        error_label: TemplateChild<gtk::Label>,
++        mode_stack: TemplateChild<gtk::Stack>,
++        #[template_child]
++        recovery_key_label: TemplateChild<gtk::Label>,
++        #[template_child]
++        regenerate_btn: TemplateChild<gtk::Button>,
+         #[template_child]
+         copy_btn: TemplateChild<gtk::Button>,
+         #[template_child]
+@@ -64,7 +101,18 @@ mod imp {
+         qr_code_box: TemplateChild<gtk::Box>,
+         #[template_child]
+         qr_code_picture: TemplateChild<gtk::Picture>,
+-        recovery_key: OnceCell<String>,
++        #[template_child]
++        passphrase_row: TemplateChild<adw::PasswordEntryRow>,
++        #[template_child]
++        confirm_row: TemplateChild<adw::PasswordEntryRow>,
++        #[template_child]
++        confirm_btn: TemplateChild<gtk::CheckButton>,
++        #[template_child]
++        done_btn: TemplateChild<gtk::Button>,
++        #[template_child]
++        error_label: TemplateChild<gtk::Label>,
++        recovery_passphrase: RefCell<Option<String>>,
++        enrolling: Cell<bool>,
+         interface: OnceCell<CryptEnroll>,
+     }
+ 
+@@ -92,14 +140,8 @@ mod imp {
+             self.parent_constructed();
+             let interface = CryptEnroll::new();
+             self.interface.set(interface).unwrap();
+-
+-            glib::spawn_future_local(glib::clone!(
+-                #[weak(rename_to = this)]
+-                self,
+-                async move {
+-                    this.set_recovery_key().await;
+-                }
+-            ));
++            self.generate_passphrase(false);
++            self.on_mode_changed();
+         }
+     }
+     impl WidgetImpl for RecoveryKeyPage {}
+@@ -108,35 +150,63 @@ mod imp {
+ 
+     #[gtk::template_callbacks]
+     impl RecoveryKeyPage {
+-        async fn set_recovery_key(&self) {
+-            let interface = self.interface.get().unwrap();
++        fn is_generated_mode(&self) -> bool {
++            self.generated_mode_btn.is_active()
++        }
+ 
+-            let recovery_key = match interface.make_recovery_key().await {
+-                Ok(recovery_key) => recovery_key,
++        fn is_secret_locked(&self) -> bool {
++            self.interface
++                .get()
++                .is_some_and(CryptEnroll::is_secret_locked)
++        }
++
++        fn can_retry(&self) -> bool {
++            self.interface.get().is_none_or(CryptEnroll::can_retry)
++        }
++
++        fn refresh_qr_code(&self) {
++            let Some(passphrase) = self.recovery_passphrase.borrow().clone() else {
++                return;
++            };
++            let paintable = qr_code::QRCodePaintable::new(&passphrase);
++            self.qr_code_picture.set_paintable(Some(&paintable));
++            self.qr_code_box.set_visible(true);
++        }
++
++        fn generate_passphrase(&self, announce: bool) {
++            if self.is_secret_locked() {
++                return;
++            }
++            let (passphrase, words) = match diceware::generate_passphrase() {
++                Ok(result) => result,
+                 Err(error) => {
+-                    warn!("Unable to create recovery key via systemd-cryptenroll: {error}");
++                    warn!("Unable to generate Diceware recovery passphrase: {error}");
+                     self.show_error(&gettext(
+-                        "Could not generate a recovery key. Setup cannot continue.",
++                        "Could not generate a recovery passphrase. You can enter a custom passphrase instead.",
+                     ));
+                     return;
+                 }
+             };
+ 
+-            // TRANSLATORS: How a screen reader reads one group of the recovery key, e.g.
+-            //              "Group 1: d e h g h e t h". Keep {number} and {letters}.
+-            let spoken = spoken_recovery_key(&recovery_key, &gettext("Group {number}: {letters}"));
+-            self.recovery_key_label.set_label(&recovery_key);
++            let spoken =
++                spoken_recovery_passphrase(&words, &gettext("Word {number}: {word}"));
++            self.recovery_key_label.set_label(&passphrase);
+             self.recovery_key_label
+                 .update_property(&[gtk::accessible::Property::Description(&spoken)]);
+-            // The QR code sits on the page next to the key: behind an icon-only button nobody
+-            // found it.
+-            let paintable = qr_code::QRCodePaintable::new(&recovery_key, self.obj().color());
+-            self.qr_code_picture.set_paintable(Some(&paintable));
+-            self.qr_code_box.set_visible(true);
+-            self.recovery_key.set(recovery_key).unwrap();
+-            self.copy_btn.set_sensitive(true);
+-            self.save_btn.set_sensitive(true);
+-            self.confirm_btn.set_sensitive(true);
++            *self.recovery_passphrase.borrow_mut() = Some(passphrase);
++            self.refresh_qr_code();
++
++            self.error_label.set_visible(false);
++            self.confirm_btn.set_active(false);
++            self.copy_btn.set_label(&gettext("_Copy"));
++            self.sync_controls_sensitivity();
++
++            if announce {
++                self.obj().announce(
++                    &gettext("New recovery passphrase generated"),
++                    gtk::AccessibleAnnouncementPriority::Medium,
++                );
++            }
+         }
+ 
+         fn show_error(&self, message: &str) {
+@@ -144,15 +214,107 @@ mod imp {
+             self.error_label.set_visible(true);
+         }
+ 
++        fn is_ready_to_enroll(&self) -> bool {
++            if self.enrolling.get() || !self.can_retry() {
++                return false;
++            }
++            if self.is_generated_mode() {
++                self.recovery_passphrase.borrow().is_some() && self.confirm_btn.is_active()
++            } else {
++                let passphrase = self.passphrase_row.text();
++                let confirm = self.confirm_row.text();
++                validate_custom_passphrase(&passphrase, &confirm)
++                    == CustomPassphraseValidation::Valid
++            }
++        }
++
++        /// Update interactive control states, keeping mode selection, Regenerate, and custom
++        /// inputs locked once enrollment has started/succeeded while keeping Copy and Save
++        /// accessible so the user can always back up the enrolled secret.
++        fn sync_controls_sensitivity(&self) {
++            let busy = self.enrolling.get();
++            let locked = self.is_secret_locked();
++            let can_edit_secret = !busy && !locked;
++            let has_generated = self.recovery_passphrase.borrow().is_some();
++
++            self.generated_mode_btn.set_sensitive(can_edit_secret);
++            self.custom_mode_btn.set_sensitive(can_edit_secret);
++            self.regenerate_btn.set_sensitive(can_edit_secret);
++            self.passphrase_row.set_sensitive(can_edit_secret);
++            self.confirm_row.set_sensitive(can_edit_secret);
++
++            self.copy_btn.set_sensitive(!busy && has_generated);
++            self.save_btn.set_sensitive(!busy && has_generated);
++            self.confirm_btn
++                .set_sensitive(!busy && has_generated && self.can_retry());
++            self.done_btn.set_sensitive(self.is_ready_to_enroll());
++        }
++
++        #[template_callback]
++        fn on_mode_changed(&self) {
++            let generated = self.is_generated_mode();
++            self.mode_stack
++                .set_visible_child_name(if generated { "generated" } else { "custom" });
++            self.confirm_btn.set_visible(generated);
++            self.error_label.set_visible(false);
++            if !generated {
++                self.on_custom_changed();
++                if !self.is_secret_locked() {
++                    self.passphrase_row.grab_focus();
++                }
++            } else {
++                self.sync_controls_sensitivity();
++            }
++        }
++
++        #[template_callback]
++        fn on_custom_changed(&self) {
++            if self.is_generated_mode() {
++                return;
++            }
++            let passphrase = self.passphrase_row.text();
++            let confirm = self.confirm_row.text();
++
++            self.error_label.set_visible(false);
++            match validate_custom_passphrase(&passphrase, &confirm) {
++                CustomPassphraseValidation::BlankOnly => {
++                    self.show_error(&gettext("The passphrase cannot be blank."));
++                }
++                CustomPassphraseValidation::TooShort => {
++                    self.show_error(&gettext("Use at least 8 characters."));
++                }
++                CustomPassphraseValidation::Mismatch => {
++                    self.show_error(&gettext("The passphrases do not match."));
++                }
++                CustomPassphraseValidation::Empty
++                | CustomPassphraseValidation::Incomplete
++                | CustomPassphraseValidation::Valid => {}
++            }
++            self.sync_controls_sensitivity();
++        }
++
++        #[template_callback]
++        fn update_done_sensitive(&self) {
++            self.done_btn.set_sensitive(self.is_ready_to_enroll());
++        }
++
++        #[template_callback]
++        fn regenerate_recovery_key(&self) {
++            if self.enrolling.get() || self.is_secret_locked() {
++                return;
++            }
++            self.generate_passphrase(true);
++        }
++
+         #[template_callback]
+         async fn copy_recovery_key(&self) {
+-            let Some(recovery_key) = self.recovery_key.get() else {
++            let Some(passphrase) = self.recovery_passphrase.borrow().clone() else {
+                 return;
+             };
+             let obj = self.obj();
+-            obj.clipboard().set_text(recovery_key);
++            obj.clipboard().set_text(&passphrase);
+             obj.announce(
+-                &gettext("Recovery key copied"),
++                &gettext("Recovery passphrase copied"),
+                 gtk::AccessibleAnnouncementPriority::Medium,
+             );
+ 
+@@ -163,14 +325,14 @@ mod imp {
+ 
+         #[template_callback]
+         async fn save_recovery_key(&self) {
+-            let Some(recovery_key) = self.recovery_key.get() else {
++            let Some(passphrase) = self.recovery_passphrase.borrow().clone() else {
+                 return;
+             };
+             let obj = self.obj();
+ 
+             let dialog = gtk::FileDialog::builder()
+-                .title(gettext("Save Recovery Key"))
+-                .initial_name("recovery-key.txt")
++                .title(gettext("Save Recovery Passphrase"))
++                .initial_name("recovery-passphrase.txt")
+                 .modal(true)
+                 .build();
+             let window = obj.root().and_downcast::<gtk::Window>();
+@@ -180,55 +342,77 @@ mod imp {
+                     if !error.matches(gtk::DialogError::Dismissed)
+                         && !error.matches(gtk::DialogError::Cancelled)
+                     {
+-                        warn!("Unable to choose a file for the recovery key: {error}");
++                        warn!("Unable to choose a file for the recovery passphrase: {error}");
+                     }
+                     return;
+                 }
+             };
+ 
+             let contents = format!(
+-                "{}\n{recovery_key}\n",
++                "{}\n{passphrase}\n",
+                 gettext(
+-                    "This recovery key unlocks the encrypted disk when nothing else can. Keep it in a safe place."
++                    "This recovery passphrase unlocks the encrypted disk when automatic unlock is unavailable. Keep it in a safe place."
+                 )
+             );
+             let flags = gio::FileCreateFlags::PRIVATE | gio::FileCreateFlags::REPLACE_DESTINATION;
+             match file.replace_contents_future(contents, None, false, flags).await {
+                 Ok(_) => obj.announce(
+-                    &gettext("Recovery key saved"),
++                    &gettext("Recovery passphrase saved"),
+                     gtk::AccessibleAnnouncementPriority::Medium,
+                 ),
+                 Err((_, error)) => {
+-                    warn!("Unable to save the recovery key to {}: {error}", file.uri());
+-                    self.show_error(&gettext("The recovery key could not be saved to that file."));
++                    warn!(
++                        "Unable to save the recovery passphrase to {}: {error}",
++                        file.uri()
++                    );
++                    self.show_error(&gettext(
++                        "The recovery passphrase could not be saved to that file.",
++                    ));
+                 }
+             }
+         }
+ 
+         #[template_callback]
+         async fn on_done(&self) {
+-            let Some(recovery_key) = self.recovery_key.get() else {
+-                return;
+-            };
+-            // Also keeps a second click out while the first one is worked on
+-            if !self.confirm_btn.is_sensitive() || !self.confirm_btn.is_active() {
++            if !self.is_ready_to_enroll() {
+                 return;
+             }
+-            self.confirm_btn.set_sensitive(false);
+-            self.confirm_btn.set_active(false);
++            let passphrase = if self.is_generated_mode() {
++                let Some(passphrase) = self.recovery_passphrase.borrow().clone() else {
++                    return;
++                };
++                passphrase
++            } else {
++                self.passphrase_row.text().to_string()
++            };
++
++            self.enrolling.set(true);
++            self.sync_controls_sensitivity();
+             self.error_label.set_visible(false);
+ 
+             let node = crate::interfaces::installed_luks_node();
+-            log::info!("Enrolling the recovery key on {node}");
++            log::info!("Enrolling the recovery passphrase on {node}");
+             let interface = self.interface.get().unwrap();
+-            match interface.enroll_recovery_key(&node, recovery_key).await {
++            match interface.enroll_recovery_passphrase(&node, &passphrase).await {
+                 Ok(()) => self.obj().go_next(),
+                 Err(error) => {
+-                    warn!("Unable to enroll recovery key via systemd-cryptenroll: {error}");
+-                    self.show_error(&gettext(
+-                        "The recovery key could not be set up. Keep your backup and do not restart yet.",
+-                    ));
+-                    self.confirm_btn.set_sensitive(true);
++                    warn!("Unable to enroll recovery passphrase via systemd-cryptenroll: {error}");
++                    let message = if !interface.can_retry() {
++                        gettext(
++                            "The recovery passphrase was added, but the temporary setup slot could not be removed. Keep your backup and inspect the disk with cryptsetup before restarting.",
++                        )
++                    } else if interface.is_secret_locked() {
++                        gettext(
++                            "Could not confirm recovery passphrase setup yet. Keep this backup and click Done to re-check.",
++                        )
++                    } else {
++                        gettext(
++                            "The recovery passphrase could not be set up. Keep your backup and do not restart yet.",
++                        )
++                    };
++                    self.show_error(&message);
++                    self.enrolling.set(false);
++                    self.sync_controls_sensitivity();
+                 }
+             }
+         }
+@@ -240,10 +424,47 @@ mod tests {
+     use super::*;
+ 
+     #[test]
+-    fn the_recovery_key_is_read_group_by_group() {
++    fn the_recovery_passphrase_is_read_word_by_word() {
++        assert_eq!(
++            spoken_recovery_passphrase(&["acorn", "t-shirt", "velvet"], "Word {number}: {word}"),
++            "Word 1: acorn. Word 2: t-shirt. Word 3: velvet"
++        );
++    }
++
++    #[test]
++    fn custom_passphrase_validation_rejects_blank_and_short_values() {
++        assert_eq!(
++            validate_custom_passphrase("", ""),
++            CustomPassphraseValidation::Empty
++        );
++        assert_eq!(
++            validate_custom_passphrase("        ", "        "),
++            CustomPassphraseValidation::BlankOnly
++        );
++        assert_eq!(
++            validate_custom_passphrase("short77", "short77"),
++            CustomPassphraseValidation::TooShort
++        );
++        assert_eq!(
++            validate_custom_passphrase("eight888", ""),
++            CustomPassphraseValidation::Incomplete
++        );
++        assert_eq!(
++            validate_custom_passphrase("eight888", "eight889"),
++            CustomPassphraseValidation::Mismatch
++        );
++        assert_eq!(
++            validate_custom_passphrase("eight888", "eight888"),
++            CustomPassphraseValidation::Valid
++        );
++        // Counts Unicode scalar values and preserves leading/trailing whitespace
++        assert_eq!(
++            validate_custom_passphrase("éééééééé", "éééééééé"),
++            CustomPassphraseValidation::Valid
++        );
+         assert_eq!(
+-            spoken_recovery_key("dehg-gntv", "Group {number}: {letters}"),
+-            "Group 1: d e h g. Group 2: g n t v"
++            validate_custom_passphrase("  pad123  ", "  pad123  "),
++            CustomPassphraseValidation::Valid
+         );
+     }
+ }
+diff --git a/src/page/recovery_key/qr_code.rs b/src/page/recovery_key/qr_code.rs
+index 4f7a528..d0432c3 100644
+--- a/src/page/recovery_key/qr_code.rs
++++ b/src/page/recovery_key/qr_code.rs
+@@ -1,7 +1,37 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++
+ use gtk::prelude::*;
+ use gtk::subclass::prelude::*;
+ use gtk::{gdk, glib};
+ 
++/// Standard QR quiet zone of 4 modules on each side (ISO/IEC 18004).
++pub const QUIET_ZONE_MODULES: usize = 4;
++
++/// Convert a row-major index from `qrcode::QrCode::into_colors()` into `(x, y)` coordinates.
++pub fn module_coords(index: usize, stride: usize) -> (usize, usize) {
++    (index % stride, index / stride)
++}
++
++/// Compute the pixel rectangle `(x, y, w, h)` for a dark QR module at `(x, y)` inside a
++/// `width x height` drawing area including the 4-module quiet zone on all sides.
++pub fn module_rect(
++    x: usize,
++    y: usize,
++    stride: usize,
++    width: f32,
++    height: f32,
++) -> (f32, f32, f32, f32) {
++    let total_modules = (stride + 2 * QUIET_ZONE_MODULES) as f32;
++    let pixel_width = width / total_modules;
++    let pixel_height = height / total_modules;
++    (
++        (x + QUIET_ZONE_MODULES) as f32 * pixel_width,
++        (y + QUIET_ZONE_MODULES) as f32 * pixel_height,
++        pixel_width,
++        pixel_height,
++    )
++}
++
+ mod imp {
+     use super::*;
+ 
+@@ -14,8 +44,6 @@ mod imp {
+     pub struct QRCodePaintable {
+         #[property(get, set, construct_only)]
+         pub data: OnceCell<String>,
+-        #[property(get, set, construct_only)]
+-        pub color: OnceCell<gdk::RGBA>,
+     }
+ 
+     #[glib::object_subclass]
+@@ -36,22 +64,18 @@ mod imp {
+             let stride = qr.width();
+             let colors = qr.into_colors();
+ 
+-            let pixel_width = width as f32 / stride as f32;
+-            let pixel_height = height as f32 / stride as f32;
+-            let color = self.color.get().unwrap();
++            let width = width as f32;
++            let height = height as f32;
++
++            // Always render dark modules on an opaque white background with a 4-module
++            // quiet zone so scanners decode reliably in both dark and light themes.
++            snapshot.append_color(&gdk::RGBA::WHITE, &graphene::Rect::new(0.0, 0.0, width, height));
+ 
+             for (i, value) in colors.iter().enumerate() {
+                 if value == &qrcode::Color::Dark {
+-                    let x = i.div_euclid(stride);
+-                    let y = i - x * stride;
+-                    let position = graphene::Rect::new(
+-                        x as f32 * pixel_width,
+-                        y as f32 * pixel_height,
+-                        pixel_width,
+-                        pixel_height,
+-                    );
+-
+-                    snapshot.append_color(&color, &position);
++                    let (x, y) = module_coords(i, stride);
++                    let (rx, ry, rw, rh) = module_rect(x, y, stride, width, height);
++                    snapshot.append_color(&gdk::RGBA::BLACK, &graphene::Rect::new(rx, ry, rw, rh));
+                 }
+             }
+         }
+@@ -68,7 +92,43 @@ glib::wrapper! {
+ }
+ 
+ impl QRCodePaintable {
+-    pub fn new(data: &str, color: gdk::RGBA) -> Self {
+-        glib::Object::builder().property("data", data).property("color", color).build()
++    pub fn new(data: &str) -> Self {
++        glib::Object::builder().property("data", data).build()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn module_coords_matches_qrcode_row_major_indexing() {
++        let qr = qrcode::QrCode::new("acorn-blanket-canyon-lantern-marble-velvet").unwrap();
++        let stride = qr.width();
++        let colors = qr.clone().into_colors();
++        assert_eq!(colors.len(), stride * stride);
++
++        let mut asymmetric = false;
++        for (i, color) in colors.iter().enumerate() {
++            let (x, y) = module_coords(i, stride);
++            assert_eq!(qr[(x, y)], *color, "mismatch at index {i} -> ({x}, {y})");
++            if qr[(x, y)] != qr[(y, x)] {
++                asymmetric = true;
++            }
++        }
++        assert!(asymmetric, "QR matrix should be asymmetric so transpose bugs are caught");
++    }
++
++    #[test]
++    fn quiet_zone_geometry_reserves_four_module_border() {
++        let stride = 29;
++        let size = 148.0; // (29 + 8) * 4.0
++        let (x0, y0, w, h) = module_rect(0, 0, stride, size, size);
++        assert_eq!((w, h), (4.0, 4.0));
++        assert_eq!((x0, y0), (16.0, 16.0));
++
++        let (x1, y1, _, _) = module_rect(stride - 1, stride - 1, stride, size, size);
++        assert_eq!(x1 + w, size - 16.0);
++        assert_eq!(y1 + h, size - 16.0);
+     }
+ }
+diff --git a/src/page/recovery_key/recovery_key_page.blp b/src/page/recovery_key/recovery_key_page.blp
+index 638f11d..e3bfe8b 100644
+--- a/src/page/recovery_key/recovery_key_page.blp
++++ b/src/page/recovery_key/recovery_key_page.blp
+@@ -8,46 +8,41 @@ template $SetupRecoveryKeyPage : $SetupBasePage {
+   can-next: false;
+   can-pop: false;
+ 
+-  child: Adw.StatusPage {
+-    title: _("Back Up Recovery Key");
+-    description: _("Write down or save this secret recovery key to a secure location, such as on paper in your safe or in a password manager.");
+-
+-    icon-name: "recovery-key-symbolic";
++  child: Adw.Clamp {
++    maximum-size: 620;
++    margin-start: 18;
++    margin-end: 18;
++    margin-top: 4;
++    margin-bottom: 12;
+ 
+     Gtk.Box {
+-      spacing: 12;
++      spacing: 16;
+       orientation: vertical;
++      valign: center;
+ 
+       Gtk.Box {
+-            spacing: 12;
+-            Gtk.Label recovery_key_label {
+-                selectable: true;
+-                wrap: true;
+-                lines: 2;
+-                accessibility {
+-                    label: _("Recovery Key");
+-                }
+-            }
+-            styles [ "card" ]
+-          }
+-
+-      Gtk.Box qr_code_box {
+         orientation: vertical;
+         spacing: 6;
+         halign: center;
+-        visible: false;
+ 
+-        Gtk.Picture qr_code_picture {
++        Gtk.Box {
++          orientation: horizontal;
++          spacing: 10;
+           halign: center;
+-          width-request: 200;
+-          height-request: 200;
+-          accessibility {
+-            label: _("Recovery Key QR Code");
++
++          Gtk.Image {
++            icon-name: "recovery-key-symbolic";
++            pixel-size: 28;
++          }
++
++          Gtk.Label {
++            label: _("Set Up Recovery Passphrase");
++            styles [ "title-2" ]
+           }
+         }
+ 
+         Gtk.Label {
+-          label: _("Scan this code with your phone to store the key in a password manager.");
++          label: _("Unlocks your encrypted disk if automatic unlock is unavailable. Keep a copy in a safe place.");
+           wrap: true;
+           justify: center;
+           styles [ "dim-label" ]
+@@ -55,46 +50,184 @@ template $SetupRecoveryKeyPage : $SetupBasePage {
+       }
+ 
+       Gtk.Box {
+-        spacing: 12;
+         halign: center;
+         homogeneous: true;
++        styles [ "linked" ]
+ 
+-        Gtk.Button copy_btn {
+-          label: _("_Copy");
++        Gtk.ToggleButton generated_mode_btn {
++          label: _("_Generated");
+           use-underline: true;
+-          sensitive: false;
+-          tooltip-text: _("Copy the recovery key to the clipboard");
+-          clicked => $copy_recovery_key() swapped;
++          active: true;
++          toggled => $on_mode_changed() swapped;
+         }
+ 
+-        Gtk.Button save_btn {
+-          label: _("_Save to File…");
++        Gtk.ToggleButton custom_mode_btn {
++          label: _("C_ustom");
+           use-underline: true;
+-          sensitive: false;
+-          tooltip-text: _("Save the recovery key to a text file, for example on a USB drive");
+-          clicked => $save_recovery_key() swapped;
++          group: generated_mode_btn;
++        }
++      }
++
++      Gtk.Stack mode_stack {
++        transition-type: crossfade;
++        vhomogeneous: false;
++
++        Gtk.StackPage {
++          name: "generated";
++          child: Gtk.Box {
++            orientation: horizontal;
++            spacing: 18;
++            halign: center;
++            valign: center;
++
++            Gtk.Box {
++              orientation: vertical;
++              spacing: 12;
++              valign: center;
++              hexpand: true;
++
++              Gtk.Box {
++                Gtk.Label recovery_key_label {
++                  selectable: true;
++                  wrap: true;
++                  justify: center;
++                  hexpand: true;
++                  styles [ "title-4", "monospace" ]
++                  accessibility {
++                    label: _("Recovery Passphrase");
++                  }
++                }
++                styles [ "card" ]
++              }
++
++              Gtk.Box {
++                spacing: 8;
++                halign: center;
++                homogeneous: true;
++
++                Gtk.Button regenerate_btn {
++                  label: _("_Regenerate");
++                  use-underline: true;
++                  sensitive: false;
++                  tooltip-text: _("Generate a different Diceware passphrase");
++                  clicked => $regenerate_recovery_key() swapped;
++                }
++
++                Gtk.Button copy_btn {
++                  label: _("_Copy");
++                  use-underline: true;
++                  sensitive: false;
++                  tooltip-text: _("Copy the recovery passphrase to the clipboard");
++                  clicked => $copy_recovery_key() swapped;
++                }
++
++                Gtk.Button save_btn {
++                  label: _("_Save to File…");
++                  use-underline: true;
++                  sensitive: false;
++                  tooltip-text: _("Save the recovery passphrase to a text file, for example on a USB drive");
++                  clicked => $save_recovery_key() swapped;
++                }
++              }
++            }
++
++            Gtk.Box qr_code_box {
++              orientation: vertical;
++              spacing: 4;
++              valign: center;
++              visible: false;
++
++              Gtk.Picture qr_code_picture {
++                halign: center;
++                width-request: 148;
++                height-request: 148;
++                accessibility {
++                  label: _("Recovery Passphrase QR Code");
++                }
++              }
++
++              Gtk.Label {
++                label: _("Scan to save");
++                justify: center;
++                styles [ "dim-label", "caption" ]
++              }
++            }
++          };
++        }
++
++        Gtk.StackPage {
++          name: "custom";
++          child: Gtk.Box {
++            orientation: vertical;
++            spacing: 10;
++
++            Gtk.ListBox {
++              selection-mode: none;
++
++              Adw.PasswordEntryRow passphrase_row {
++                title: _("Recovery Passphrase");
++                changed => $on_custom_changed() swapped;
++              }
++
++              Adw.PasswordEntryRow confirm_row {
++                title: _("Confirm Passphrase");
++                changed => $on_custom_changed() swapped;
++                entry-activated => $on_done() swapped;
++              }
++
++              styles [ "boxed-list" ]
++            }
++
++            Gtk.Label {
++              label: _("Use at least 8 characters that you can type on any keyboard, such as several random words.");
++              wrap: true;
++              xalign: 0;
++              styles [ "dim-label", "caption" ]
++            }
++          };
+         }
+       }
+ 
+       Gtk.Label error_label {
+         visible: false;
+         wrap: true;
++        xalign: 0;
+         styles [ "error" ]
+       }
++    }
++  };
++
++  bottom-child: Adw.Clamp {
++    maximum-size: 620;
++    margin-start: 18;
++    margin-end: 18;
++    margin-top: 6;
++    margin-bottom: 6;
++
++    Gtk.Box {
++      orientation: horizontal;
++      spacing: 12;
+ 
+       Gtk.CheckButton confirm_btn {
+-            label: _("I backed up my recovery key");
+-            sensitive: false;
++        label: _("_I backed up my recovery passphrase");
++        use-underline: true;
++        sensitive: false;
++        halign: start;
++        toggled => $update_done_sensitive() swapped;
++      }
++
++      Gtk.Box {
++        hexpand: true;
+       }
+ 
+       Gtk.Button done_btn {
+         label: _("_Done");
+-        halign: center;
++        halign: end;
+         use-underline: true;
++        sensitive: false;
+         clicked => $on_done() swapped;
+-        sensitive: bind confirm_btn.active;
+         styles [ "pill", "suggested-action" ]
+       }
+     }
+   };
+-}
+\ No newline at end of file
++}

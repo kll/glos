@@ -9,6 +9,7 @@ UNENCRYPTED=0
 ISO_USB=0
 LIVE_ONLY=0
 LVM_TARGET=0
+CUSTOM_PASSPHRASE=""
 SECURE_BOOT=""
 DISK=""
 TARGET_SIZE="${TARGET_SIZE:-20G}"
@@ -32,6 +33,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --lvm-target)
             LVM_TARGET=1
+            shift
+            ;;
+        --custom-passphrase)
+            CUSTOM_PASSPHRASE="${2:?--custom-passphrase requires an argument}"
+            shift 2
+            ;;
+        --custom-passphrase=*)
+            CUSTOM_PASSPHRASE="${1#*=}"
             shift
             ;;
         --no-secure-boot)
@@ -78,6 +87,20 @@ if [[ -z "${SECURE_BOOT}" ]]; then
 elif [[ "${SECURE_BOOT}" == "1" && "${FLAVOR}" != "work" && -z "${MOK_CERT:-}" ]]; then
     echo "ERROR: SECURE_BOOT=1 requires MOK_CERT for gaming (got '${FLAVOR}')" >&2
     exit 1
+fi
+
+if [[ -n "${CUSTOM_PASSPHRASE}" ]]; then
+    python3 - "${CUSTOM_PASSPHRASE}" <<'PY'
+import sys
+p = sys.argv[1]
+if not p.strip():
+    sys.exit("ERROR: --custom-passphrase cannot be blank")
+if len(p) < 8:
+    sys.exit("ERROR: --custom-passphrase must be at least 8 characters")
+bad = [ch for ch in p if not (0x20 <= ord(ch) <= 0x7E)]
+if bad:
+    sys.exit(f"ERROR: --custom-passphrase contains characters QMP cannot type: {bad!r}")
+PY
 fi
 
 DISK="${DISK:-${REPO_ROOT}/output/iso/gelatinous-${FLAVOR}-installer-debug.raw}"
@@ -194,9 +217,37 @@ def run(cmd, args=None):
 QCODE_MAP = {
     "-": "minus",
     "_": ["shift", "minus"],
+    "=": "equal",
+    "+": ["shift", "equal"],
     " ": "spc",
     ".": "dot",
+    ">": ["shift", "dot"],
+    ",": "comma",
+    "<": ["shift", "comma"],
     "/": "slash",
+    "?": ["shift", "slash"],
+    ";": "semicolon",
+    ":": ["shift", "semicolon"],
+    "'": "apostrophe",
+    '"': ["shift", "apostrophe"],
+    "[": "bracket_left",
+    "{": ["shift", "bracket_left"],
+    "]": "bracket_right",
+    "}": ["shift", "bracket_right"],
+    "\\": "backslash",
+    "|": ["shift", "backslash"],
+    "`": "grave_accent",
+    "~": ["shift", "grave_accent"],
+    "!": ["shift", "1"],
+    "@": ["shift", "2"],
+    "#": ["shift", "3"],
+    "$": ["shift", "4"],
+    "%": ["shift", "5"],
+    "^": ["shift", "6"],
+    "&": ["shift", "7"],
+    "*": ["shift", "8"],
+    "(": ["shift", "9"],
+    ")": ["shift", "0"],
 }
 
 def send_char(ch):
@@ -205,8 +256,10 @@ def send_char(ch):
         keys = mapped if isinstance(mapped, list) else [mapped]
     elif "A" <= ch <= "Z":
         keys = ["shift", ch.lower()]
-    else:
+    elif ("a" <= ch <= "z") or ("0" <= ch <= "9"):
         keys = [ch]
+    else:
+        raise ValueError(f"Unsupported character for QMP typing: {ch!r}")
     run("send-key", {"keys": [{"type": "qcode", "data": k} for k in keys]})
     time.sleep(0.015)
 
@@ -359,9 +412,17 @@ launch_qemu() {
             -device "tpm-tis,tpmdev=tpm0"
         )
     fi
+    local gpu_dev="${QEMU_GPU_DEV:-}"
+    if [[ -z "${gpu_dev}" ]]; then
+        if qemu-system-x86_64 -device help 2>/dev/null | grep -q '"virtio-gpu-pci"'; then
+            gpu_dev="virtio-gpu-pci"
+        else
+            gpu_dev="virtio-vga"
+        fi
+    fi
     args+=(
         -vga none
-        -device "virtio-gpu-pci,xres=1280,yres=800"
+        -device "${gpu_dev},xres=1280,yres=800"
         -device qemu-xhci
         -device usb-kbd
         -device usb-tablet
@@ -1116,76 +1177,194 @@ wait_for_live_oneshot_unit \
     "^==> Gelatinous post-install for /dev/${TARGET_DEV} finished in [0-9]+s$" \
     90
 
+read_live_clipboard() {
+    ssh_vm '
+        su - liveuser -c '\''
+            set -euo pipefail
+            export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+            for s in "${XDG_RUNTIME_DIR}"/wayland-*; do
+                if [[ -S "$s" ]]; then
+                    export WAYLAND_DISPLAY="${s##*/}"
+                    exec wl-paste -n
+                fi
+            done
+            echo "ERROR: no liveuser Wayland socket found" >&2
+            exit 1
+        '\''
+    '
+}
+
+test_luks_passphrase() {
+    local dev="$1" slot="$2" secret="$3"
+    printf '%s' "${secret}" | ssh -i "${SSH_KEY}" \
+        -o BatchMode=yes \
+        -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null \
+        -o LogLevel=ERROR \
+        -o ConnectTimeout=5 \
+        -p "${SSH_PORT}" root@127.0.0.1 \
+        "cryptsetup open --test-passphrase --disable-external-tokens --key-file=- --key-slot=${slot} ${dev}" >/dev/null 2>&1
+}
+
 luks_part=""
+BOOT_PASSPHRASE=""
 RECOVERY_KEY=""
 if [[ "${UNENCRYPTED}" == "0" ]]; then
     luks_part="$(ssh_vm "lsblk -rnpo NAME,FSTYPE /dev/${TARGET_DEV} | awk '\$2 == \"crypto_LUKS\" {print \$1; exit}'")"
     [[ -n "${luks_part}" ]] || { echo "ERROR: no crypto_LUKS partition found on /dev/${TARGET_DEV}" >&2; exit 1; }
 
+    boot_slot=""
+    if [[ "${SECURE_BOOT}" == "0" ]]; then
+        BOOT_PASSPHRASE="boot-passphrase-test-01"
+        sleep 4
+        ppm_to_png_and_check "${WORK_DIR}/screenshots/01e3-live-gnome-setup-boot-passphrase.ppm" "${WORK_DIR}/screenshots/01e3-live-gnome-setup-boot-passphrase.png" "01e3-live-gnome-setup-boot-passphrase"
+        echo "Entering disk boot passphrase on PassphrasePage (Secure Boot off)..."
+        qmp_cmd type_text "${BOOT_PASSPHRASE}"
+        sleep 0.3
+        qmp_cmd key "tab"
+        sleep 0.2
+        qmp_cmd key "tab"
+        sleep 0.2
+        qmp_cmd type_and_enter "${BOOT_PASSPHRASE}"
+        for _ in $(seq 1 20); do
+            slots_boot="$(ssh_vm "varlinkctl call --collect --json=short /run/systemd/io.systemd.CryptEnroll io.systemd.CryptEnroll.ListSlots '{\"node\":\"${luks_part}\"}'" 2>/dev/null || true)"
+            boot_slot="$(python3 - "${slots_boot}" <<'PY' 2>/dev/null || true
+import json, sys
+slots = [s for s in json.loads(sys.argv[1]) if isinstance(s, dict)]
+pw = sorted(s["slot"] for s in slots if s.get("type") == "password")
+if len(pw) == 2:
+    print(pw[-1])
+PY
+            )"
+            [[ -n "${boot_slot}" ]] && break
+            sleep 1
+        done
+        [[ -n "${boot_slot}" ]] || {
+            echo "ERROR: PassphrasePage did not enroll boot passphrase on ${luks_part}" >&2
+            ssh_vm "cryptsetup luksDump ${luks_part}" >&2 || true
+            exit 1
+        }
+    fi
+
     sleep 4
     ppm_to_png_and_check "${WORK_DIR}/screenshots/01f-live-gnome-setup-recovery-key.ppm" "${WORK_DIR}/screenshots/01f-live-gnome-setup-recovery-key.png" "01f-live-gnome-setup-recovery-key"
 
-    echo "Acknowledging Back Up Recovery Key page (Tab x3, Space, Alt+d)..."
-    qmp_cmd key "tab"
-    sleep 0.2
-    qmp_cmd key "tab"
-    sleep 0.2
-    qmp_cmd key "tab"
-    sleep 0.2
-    qmp_cmd key "spc"
-    sleep 0.5
-    qmp_cmd key "alt+d"
+    if [[ -n "${CUSTOM_PASSPHRASE}" ]]; then
+        echo "Testing Custom recovery passphrase mode..."
+        qmp_cmd key "alt+u"
+        sleep 0.6
+        qmp_cmd type_text "${CUSTOM_PASSPHRASE}"
+        sleep 0.3
+        qmp_cmd key "tab"
+        sleep 0.2
+        qmp_cmd key "tab"
+        sleep 0.2
+        qmp_cmd type_text "${CUSTOM_PASSPHRASE}"
+        sleep 0.5
+        ppm_to_png_and_check "${WORK_DIR}/screenshots/01f2-live-gnome-setup-recovery-custom.ppm" "${WORK_DIR}/screenshots/01f2-live-gnome-setup-recovery-custom.png" "01f2-live-gnome-setup-recovery-custom"
+        qmp_cmd key "alt+d"
+        RECOVERY_KEY="${CUSTOM_PASSPHRASE}"
+    else
+        echo "Testing Generated Diceware passphrase (Copy, Regenerate, Custom preview, Confirm, Done)..."
+        qmp_cmd key "alt+c"
+        sleep 0.5
+        diceware_1="$(read_live_clipboard || true)"
+        [[ "${diceware_1}" =~ ^[a-z]+(-[a-z]+){5,9}$ ]] || {
+            echo "ERROR: clipboard did not contain a valid 6-word Diceware passphrase" >&2
+            exit 1
+        }
+        echo "Generated Diceware #1 verified (6 words)."
+
+        qmp_cmd key "alt+r"
+        sleep 0.6
+        qmp_cmd key "alt+c"
+        sleep 0.5
+        diceware_2="$(read_live_clipboard || true)"
+        [[ "${diceware_2}" =~ ^[a-z]+(-[a-z]+){5,9}$ ]] || {
+            echo "ERROR: clipboard did not contain a valid regenerated Diceware passphrase" >&2
+            exit 1
+        }
+        [[ "${diceware_2}" != "${diceware_1}" ]] || {
+            echo "ERROR: Regenerate did not produce a distinct Diceware passphrase" >&2
+            exit 1
+        }
+        echo "Regenerate produced a distinct 6-word Diceware passphrase."
+
+        # Preview Custom mode in a screenshot, then switch back to Generated mode.
+        qmp_cmd key "alt+u"
+        sleep 0.6
+        ppm_to_png_and_check "${WORK_DIR}/screenshots/01f2-live-gnome-setup-recovery-custom.ppm" "${WORK_DIR}/screenshots/01f2-live-gnome-setup-recovery-custom.png" "01f2-live-gnome-setup-recovery-custom"
+        qmp_cmd key "alt+g"
+        sleep 0.5
+        qmp_cmd key "alt+i"
+        sleep 0.4
+        qmp_cmd key "alt+d"
+        RECOVERY_KEY="${diceware_2}"
+    fi
 
     enrolled_ok=0
-    for attempt in $(seq 1 20); do
-        luks_dump="$(ssh_vm "cryptsetup luksDump ${luks_part} 2>&1" || true)"
+    recovery_slot=""
+    for attempt in $(seq 1 25); do
         empty_rc=0
         ssh_vm "python3 -c 'import ctypes, sys; lib = ctypes.CDLL(\"libcryptsetup.so.12\"); lib.crypt_init.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_char_p]; lib.crypt_load.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]; lib.crypt_activate_by_passphrase.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32]; lib.crypt_free.argtypes = [ctypes.c_void_p]; cd = ctypes.c_void_p(); sys.exit(2) if lib.crypt_init(ctypes.byref(cd), sys.argv[1].encode()) < 0 else None; ok = lib.crypt_load(cd, b\"LUKS2\", None); sys.exit((lib.crypt_free(cd) or 2)) if ok < 0 else None; r = lib.crypt_activate_by_passphrase(cd, None, -1, b\"\", 0, 0); lib.crypt_free(cd); sys.exit(0 if r >= 0 else 1)' '${luks_part}' 2>/dev/null" || empty_rc=$?
-        if grep -q 'systemd-recovery' <<<"${luks_dump}" && [[ "${empty_rc}" -eq 1 ]]; then
+        slots_now="$(ssh_vm "varlinkctl call --collect --json=short /run/systemd/io.systemd.CryptEnroll io.systemd.CryptEnroll.ListSlots '{\"node\":\"${luks_part}\"}'" 2>/dev/null || true)"
+        if [[ "${empty_rc}" -eq 1 ]] && recovery_slot="$(python3 - "${slots_now}" "${SECURE_BOOT}" "${boot_slot}" <<'PY' 2>/dev/null
+import json, sys
+slots = [s for s in json.loads(sys.argv[1]) if isinstance(s, dict)]
+secure_boot = sys.argv[2] == "1"
+boot_slot = int(sys.argv[3]) if sys.argv[3] else None
+types = [s.get("type") for s in slots]
+pw_slots = sorted(s["slot"] for s in slots if s.get("type") == "password")
+if "recovery" in types:
+    sys.exit(1)
+if secure_boot:
+    if len(pw_slots) == 1 and "tpm2" in types:
+        print(pw_slots[0])
+        sys.exit(0)
+else:
+    if len(pw_slots) == 2 and "tpm2" not in types and boot_slot in pw_slots:
+        rec = [s for s in pw_slots if s != boot_slot]
+        if len(rec) == 1:
+            print(rec[0])
+            sys.exit(0)
+sys.exit(1)
+PY
+        )"; then
             enrolled_ok=1
             break
         fi
-        if [[ "${attempt}" -eq 6 ]]; then
-            echo "Note: recovery-key enrollment not yet observed after 6s; scrolling and clicking checkbox/Done..."
-            qmp_cmd key "pgdn"
-            sleep 0.3
-            qmp_cmd key "pgdn"
-            sleep 0.4
-            qmp_cmd key "tab"
-            sleep 0.2
-            qmp_cmd key "spc"
-            sleep 0.4
-            qmp_cmd key "alt+d"
-        fi
         sleep 1
     done
-    [[ "${enrolled_ok}" == "1" ]] || {
-        echo "ERROR: RecoveryKeyPage did not enroll recovery key or wipe temporary empty slot on ${luks_part}" >&2
+    [[ "${enrolled_ok}" == "1" && -n "${recovery_slot}" ]] || {
+        echo "ERROR: RecoveryKeyPage did not enroll recovery passphrase or wipe temporary empty slot on ${luks_part}" >&2
         ssh_vm "cryptsetup luksDump ${luks_part}" >&2 || true
         exit 1
     }
 
     luks_dump="$(ssh_vm "cryptsetup luksDump ${luks_part} 2>&1")"
-    grep -q 'systemd-tpm2' <<<"${luks_dump}" || { echo "ERROR: missing systemd-tpm2 token in luksDump" >&2; exit 1; }
-    grep -q 'systemd-recovery' <<<"${luks_dump}" || { echo "ERROR: missing systemd-recovery token in luksDump" >&2; exit 1; }
-    slots_after="$(ssh_vm "varlinkctl call --collect --json=short /run/systemd/io.systemd.CryptEnroll io.systemd.CryptEnroll.ListSlots '{\"node\":\"${luks_part}\"}'")"
-    python3 - "${slots_after}" <<'PY'
-import json, sys
-slots = [s for s in json.loads(sys.argv[1]) if isinstance(s, dict)]
-types = [s.get("type") for s in slots]
-if "password" in types or "recovery" not in types or "tpm2" not in types:
-    sys.exit(f"ERROR: unexpected post-enroll LUKS2 slots: {slots}")
-PY
+    if [[ "${SECURE_BOOT}" == "1" ]]; then
+        grep -q 'systemd-tpm2' <<<"${luks_dump}" || { echo "ERROR: missing systemd-tpm2 token in luksDump" >&2; exit 1; }
+    else
+        ! grep -q 'systemd-tpm2' <<<"${luks_dump}" || { echo "ERROR: unexpected systemd-tpm2 token with Secure Boot disabled" >&2; exit 1; }
+        test_luks_passphrase "${luks_part}" "${boot_slot}" "${BOOT_PASSPHRASE}" || {
+            echo "ERROR: enrolled boot passphrase did not unlock slot ${boot_slot} on ${luks_part}" >&2
+            exit 1
+        }
+    fi
+
+    test_luks_passphrase "${luks_part}" "${recovery_slot}" "${RECOVERY_KEY}" || {
+        echo "ERROR: enrolled recovery passphrase did not unlock slot ${recovery_slot} on ${luks_part}" >&2
+        exit 1
+    }
+    if test_luks_passphrase "${luks_part}" "${recovery_slot}" "definitely-wrong-passphrase-negative-check"; then
+        echo "ERROR: wrong passphrase unexpectedly unlocked slot ${recovery_slot} on ${luks_part}" >&2
+        exit 1
+    fi
+    echo "Verified LUKS2 recovery passphrase on slot ${recovery_slot} with external tokens disabled (and rejected wrong passphrase)."
 fi
 
 sleep 2
 ppm_to_png_and_check "${WORK_DIR}/screenshots/01g-live-gnome-setup-done.ppm" "${WORK_DIR}/screenshots/01g-live-gnome-setup-done.png" "01g-live-gnome-setup-done"
-
-if [[ "${UNENCRYPTED}" == "0" ]]; then
-    echo "Enrolling test recovery key via TPM2 for Stage 3 unlock test on ${luks_part}..."
-    RECOVERY_KEY="$(ssh_vm "/usr/libexec/gelatinous-sysinstall/systemd-cryptenroll --unlock-tpm2-device=auto --recovery-key ${luks_part}" | grep -oE '[a-z]{8}(-[a-z]{8}){7}' | head -n1)"
-    [[ -n "${RECOVERY_KEY}" ]] || { echo "ERROR: failed to capture Stage 3 recovery key from systemd-cryptenroll" >&2; exit 1; }
-fi
 
 ssh_vm '
     set -euo pipefail
@@ -1206,10 +1385,21 @@ poweroff_vm
 stop_swtpm
 
 echo "========================================================================"
-echo "Stage 2: Installed first boot (TPM2/plain unlock + cosmic-initial-setup OEM -> desktop)"
+echo "Stage 2: Installed first boot (TPM2/passphrase/plain unlock + cosmic-initial-setup OEM -> desktop)"
 echo "========================================================================"
 start_swtpm
 launch_qemu installed 1 "${WORK_DIR}/stage2-installed-serial.log"
+if [[ "${UNENCRYPTED}" == "0" && "${SECURE_BOOT}" == "0" ]]; then
+    for _ in $(seq 1 45); do
+        if grep -q "Booting " "${WORK_DIR}/stage2-installed-serial.log" 2>/dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    sleep 12
+    echo "Unlocking Stage 2 installed boot with disk boot passphrase via QMP (Secure Boot off)..."
+    qmp_cmd type_and_enter "${BOOT_PASSPHRASE}"
+fi
 wait_for_ssh 120 "${WORK_DIR}/stage2-installed-serial.log"
 check_system_clean "stage2-installed-boot"
 
@@ -1218,11 +1408,11 @@ ssh_vm '! grep -qE "(^| )gelatinous\.live( |$)" /proc/cmdline && grep -qE "compo
     exit 1
 }
 if [[ "${UNENCRYPTED}" == "0" ]]; then
-    ssh_vm 'grep -q "rd.luks.uuid=" /proc/cmdline && grep -q "tpm2-device=auto" /proc/cmdline' || {
-        echo "ERROR: encrypted installed boot missing rd.luks.uuid or tpm2-device=auto" >&2
-        exit 1
-    }
     if [[ "${SECURE_BOOT}" == "1" ]]; then
+        ssh_vm 'grep -q "rd.luks.uuid=" /proc/cmdline && grep -q "tpm2-device=auto" /proc/cmdline' || {
+            echo "ERROR: encrypted installed boot missing rd.luks.uuid or tpm2-device=auto" >&2
+            exit 1
+        }
         ssh_vm '
             set -euo pipefail
             test ! -e /etc/gelatinous/tpm2-reenroll-pcr7
@@ -1238,6 +1428,11 @@ if pcrs != [[7]]:
 PY
         ' || {
             echo "ERROR: installed LUKS2 TPM2 PCR 7 token check failed" >&2
+            exit 1
+        }
+    else
+        ssh_vm 'grep -q "rd.luks.uuid=" /proc/cmdline && ! grep -q "tpm2-device=auto" /proc/cmdline' || {
+            echo "ERROR: Secure-Boot-off encrypted boot missing rd.luks.uuid or unexpectedly carries tpm2-device=auto" >&2
             exit 1
         }
     fi

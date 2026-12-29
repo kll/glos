@@ -43,7 +43,9 @@ ARG GS_REPO=https://github.com/hanthor/gnome-setup.git
 ARG GS_REF=dac255e97d897d17e14e91979de72c2908da236e
 ARG BP_REPO=https://gitlab.gnome.org/GNOME/blueprint-compiler.git
 ARG BP_REF=ed35ac74de0c1bb1f5e852410b97edd1f08904c9
-RUN dnf -y install --setopt=install_weak_deps=False \
+RUN --mount=type=bind,source=iso/raw/patches/0002-gnome-setup-diceware-and-custom-recovery-passphrase.patch,target=/tmp/0002-gnome-setup-diceware-and-custom-recovery-passphrase.patch,ro \
+    --mount=type=bind,source=iso/raw/data/eff_large_wordlist.txt,target=/tmp/eff_large_wordlist.txt,ro \
+    dnf -y install --setopt=install_weak_deps=False \
         git cargo rust meson ninja-build gcc gettext gettext-devel desktop-file-utils python3-gobject \
         patchelf glib2-devel gtk4-devel libadwaita-devel gnome-desktop4-devel appstream-devel && \
     [[ "${BP_REF}" =~ ^[0-9a-f]{40}$ ]] && \
@@ -58,12 +60,16 @@ RUN dnf -y install --setopt=install_weak_deps=False \
     git -C /src fetch -q --depth 1 "${GS_REPO}" "${GS_REF}" && \
     git -C /src checkout -q FETCH_HEAD && \
     test "$(git -C /src rev-parse HEAD)" = "${GS_REF}" && \
+    echo "addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e  /tmp/eff_large_wordlist.txt" | sha256sum -c - && \
+    install -D -m 0644 /tmp/eff_large_wordlist.txt /src/src/page/recovery_key/eff_large_wordlist.txt && \
+    git -C /src apply /tmp/0002-gnome-setup-diceware-and-custom-recovery-passphrase.patch && \
     # hanthor/gnome-setup hardcodes ColorScheme::ForceLight for testing; drop it so
     # the live wizard follows COSMIC's dark theme via xdg-desktop-portal / dconf.
     grep -qF 'set_color_scheme(adw::ColorScheme::ForceLight);' /src/src/main.rs && \
     sed -i '/set_color_scheme(adw::ColorScheme::ForceLight);/d' /src/src/main.rs && \
     meson setup /src/build /src --prefix=/usr --libdir=lib --buildtype=release && \
     meson compile -C /src/build && \
+    CARGO_HOME=/src/build/cargo-home cargo test --manifest-path /src/Cargo.toml --target-dir /src/build/src --release -- diceware crypt_enroll recovery_key && \
     meson install -C /src/build --destdir /out && \
     install -d /out/usr/share/gelatinous/gnome-setup && \
     mv /out/usr/share/applications/org.gnome.Setup.desktop /out/usr/share/gelatinous/gnome-setup/ && \

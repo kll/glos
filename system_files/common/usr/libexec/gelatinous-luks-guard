@@ -90,11 +90,11 @@ if [[ -n "${empty_slots}" ]]; then
     : > /run/gelatinous-luks-empty-slot
     cat >&2 <<EOF
 ERROR: gelatinous-luks-guard: ${luks_dev} has empty-passphrase LUKS2 keyslot(s): ${empty_slots}.
-This indicates the installer's recovery-key setup step did not finish before reboot.
+This indicates the installer's recovery-passphrase setup step did not finish before reboot.
 Remediation from a root/recovery shell:
-  1. Enroll a recovery key:   systemd-cryptenroll --recovery-key ${luks_dev}
+  1. Enroll a passphrase:     systemd-cryptenroll --password ${luks_dev}
   2. Wipe the empty keyslot:  systemd-cryptenroll --wipe-slot=${empty_slots} ${luks_dev}
-Or reinstall Gelatinous OS and complete the "Back Up Recovery Key" step before rebooting.
+Or reinstall Gelatinous OS and complete the "Set Up Recovery Passphrase" step before rebooting.
 EOF
     exit 1
 fi
