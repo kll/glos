@@ -248,6 +248,9 @@ packages = [
     "nvme-cli",
     "lsof",
     "ncurses",
+    # Supplies /usr/share/terminfo/g/ghostty (plus alacritty, kitty, wezterm, etc.) for remote
+    # clients; the ghostty RPM itself supplies /usr/share/terminfo/x/xterm-ghostty.
+    "ncurses-term",
     "openssl",
     "attr",
     "avahi-tools",
@@ -282,6 +285,14 @@ packages = [
 # boot and native .local mDNS resolution without Flatpak NSS/sandbox workarounds.
 packages = [
     "google-chrome-stable",
+]
+
+[terminal]
+# Intentional exception to Flatpak-first: bakes Ghostty (from scottames/ghostty Copr)
+# and its /usr/share/terminfo/x/xterm-ghostty definition into every image so remote
+# Ghostty SSH sessions work out of the box alongside local GPU-accelerated usage.
+packages = [
+    "ghostty",
 ]
 
 [firmware]

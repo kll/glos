@@ -112,7 +112,7 @@ def load_sections(path, sections):
         for p in pkgs:
             print(p)
 
-load_sections("/tmp/cosmic.toml", ("cosmic", "display_manager", "graphics", "desktop_plumbing", "incus", "cli_tools", "browser", "firmware"))
+load_sections("/tmp/cosmic.toml", ("cosmic", "display_manager", "graphics", "desktop_plumbing", "incus", "cli_tools", "browser", "terminal", "firmware"))
 if flavor in ("gaming", "gaming-nvidia"):
     load_sections("/tmp/gaming.toml", ("gaming",))
 if flavor == "gaming-nvidia":
@@ -445,6 +445,13 @@ importctl --version >/dev/null
 portablectl --version >/dev/null
 TERM=xterm-256color clear >/dev/null
 tput -T xterm-256color cols >/dev/null
+ghostty +version >/dev/null
+test -f /usr/share/terminfo/x/xterm-ghostty
+test -f /usr/share/terminfo/g/ghostty
+rpm -qf /usr/share/terminfo/x/xterm-ghostty | grep -q '^ghostty-'
+test "$(env -i HOME=/nonexistent PATH=/usr/bin TERM=xterm-ghostty tput colors)" -eq 256
+test "$(env -i HOME=/nonexistent PATH=/usr/bin TERM=ghostty tput colors)" -eq 256
+infocmp -x -A /usr/share/terminfo xterm-ghostty | grep -q 'Sync='
 openssl version >/dev/null
 test -x /usr/bin/time && /usr/bin/time --version >/dev/null
 for bin in getfattr setfattr avahi-browse avahi-resolve compsize ethtool bc tree mtr whois nc ncat parted; do
@@ -1051,7 +1058,11 @@ if [[ -e /etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale ]]; then
     echo "ERROR: build-only /etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale leaked into image" >&2
     exit 1
 fi
-leaked_keys="$(rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep -iE '^gpg-pubkey-(c95b321b|eb4c1bfd|2596a99e)' || true)"
+if [[ -e /etc/pki/rpm-gpg/RPM-GPG-KEY-ghostty ]]; then
+    echo "ERROR: build-only /etc/pki/rpm-gpg/RPM-GPG-KEY-ghostty leaked into image" >&2
+    exit 1
+fi
+leaked_keys="$(rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep -iE '^gpg-pubkey-(c95b321b|eb4c1bfd|2596a99e|2defb319)' || true)"
 if [[ -n "${leaked_keys}" ]]; then
     echo "ERROR: leaked build-only GPG pubkey(s) in rpmdb: ${leaked_keys}" >&2
     exit 1

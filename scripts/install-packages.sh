@@ -8,7 +8,7 @@ fi
 if [[ $# -gt 0 ]]; then
     sections=("$@")
 else
-    sections=(cosmic display_manager graphics desktop_plumbing incus cli_tools browser firmware)
+    sections=(cosmic display_manager graphics desktop_plumbing incus cli_tools browser terminal firmware)
 fi
 
 # fedora-bootc:45 maps /home -> /var/home in file_contexts.subs_dist, so keep HOME=/var/home intact.
@@ -134,7 +134,7 @@ mapfile -t new_keys < <(comm -13 "${keys_before_file}" <(rpm -qa --qf '%{NAME}-%
 if [[ ${#new_keys[@]} -gt 0 ]]; then
     rpm -e "${new_keys[@]}"
 fi
-mapfile -t third_party_keys < <(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep -iE '^gpg-pubkey-(c95b321b|eb4c1bfd|2596a99e)' || true)
+mapfile -t third_party_keys < <(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' gpg-pubkey 2>/dev/null | grep -iE '^gpg-pubkey-(c95b321b|eb4c1bfd|2596a99e|2defb319)' || true)
 if [[ ${#third_party_keys[@]} -gt 0 ]]; then
     rpm -e "${third_party_keys[@]}"
 fi

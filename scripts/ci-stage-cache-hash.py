@@ -73,6 +73,8 @@ def compute_base_hash(repo_root: Path) -> str:
         "packages/RPM-GPG-KEY-google-chrome",
         "packages/tailscale.repo",
         "packages/RPM-GPG-KEY-tailscale",
+        "packages/ghostty.repo",
+        "packages/RPM-GPG-KEY-ghostty",
         "packages/cosmic.toml",
         "scripts/install-packages.sh",
         "scripts/stage-base.sh",

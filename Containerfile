@@ -12,12 +12,14 @@ FROM ${COMMON_IMAGE} AS common
 FROM ${BASE_IMAGE} AS base
 
 # Layer 1: Install common COSMIC + greetd + oo7 + firewalld + firmware + desktop plumbing from Fedora 45
-# plus build-only third-party repos (Google Chrome, Tailscale). Repo configs, GPG keys, and RPM cache are
+# plus build-only third-party repos (Google Chrome, Tailscale, Ghostty). Repo configs, GPG keys, and RPM cache are
 # bind-mounted so none enter committed image layers.
 RUN --mount=type=bind,source=packages/google-chrome.repo,target=/etc/yum.repos.d/google-chrome.repo,ro \
     --mount=type=bind,source=packages/RPM-GPG-KEY-google-chrome,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-google-chrome,ro \
     --mount=type=bind,source=packages/tailscale.repo,target=/etc/yum.repos.d/tailscale.repo,ro \
     --mount=type=bind,source=packages/RPM-GPG-KEY-tailscale,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale,ro \
+    --mount=type=bind,source=packages/ghostty.repo,target=/etc/yum.repos.d/ghostty.repo,ro \
+    --mount=type=bind,source=packages/RPM-GPG-KEY-ghostty,target=/etc/pki/rpm-gpg/RPM-GPG-KEY-ghostty,ro \
     --mount=type=bind,source=packages/cosmic.toml,target=/tmp/cosmic.toml,ro \
     --mount=type=bind,source=scripts/install-packages.sh,target=/tmp/install-packages.sh,ro \
     --mount=type=cache,id=gelatinous-libdnf5,target=/var/cache/libdnf5,sharing=locked \
