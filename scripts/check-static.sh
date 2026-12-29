@@ -40,6 +40,7 @@ echo "iso/raw/medium.py unit tests passed."
 
 python3 - "${REPO_ROOT}" <<'PY'
 import configparser
+import hashlib
 import json
 import re
 import sys
@@ -300,6 +301,19 @@ just_sys = root / "system_files" / "common" / "usr" / "share" / "ublue-os" / "ju
 if "enroll-secure-boot-key:" not in just_sys.read_text(encoding="utf-8"):
     sys.exit(f"ERROR: {just_sys} missing enroll-secure-boot-key recipe")
 print("Secure Boot MOK cert and ujust recipe check passed.")
+
+wordlist_path = root / "iso" / "raw" / "data" / "eff_large_wordlist.txt"
+expected_wordlist_sha = "addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e"
+if not wordlist_path.is_file():
+    sys.exit(f"ERROR: missing EFF Diceware wordlist at {wordlist_path}")
+wordlist_bytes = wordlist_path.read_bytes()
+actual_sha = hashlib.sha256(wordlist_bytes).hexdigest()
+if actual_sha != expected_wordlist_sha:
+    sys.exit(f"ERROR: {wordlist_path} SHA-256 mismatch: expected {expected_wordlist_sha}, got {actual_sha}")
+wl_words = [line.split()[1] for line in wordlist_bytes.decode("utf-8").splitlines() if line.strip()]
+if len(wl_words) != 7776 or len(set(wl_words)) != 7776:
+    sys.exit(f"ERROR: {wordlist_path} expected 7776 unique words, got {len(wl_words)} ({len(set(wl_words))} unique)")
+print("EFF Large Wordlist integrity check passed (7776 unique words).")
 PY
 
 python3 - "${REPO_ROOT}/iso/raw/src/usr/libexec/gelatinous-live-iso" <<'PY'
