@@ -61,7 +61,8 @@ fi
 if compgen -G '/etc/yum.repos.d/*fedora*' >/dev/null || \
    compgen -G '/etc/yum.repos.d/*google*' >/dev/null || \
    compgen -G '/etc/yum.repos.d/*nvidia*' >/dev/null || \
-   compgen -G '/etc/yum.repos.d/*tailscale*' >/dev/null; then
+   compgen -G '/etc/yum.repos.d/*tailscale*' >/dev/null || \
+   compgen -G '/etc/yum.repos.d/*ghostty*' >/dev/null; then
     echo "ERROR: build-only repo definitions leaked into /etc/yum.repos.d/" >&2
     ls -la /etc/yum.repos.d/ >&2
     exit 1
@@ -82,8 +83,12 @@ if [[ -e /etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale ]]; then
     echo "ERROR: build-only /etc/pki/rpm-gpg/RPM-GPG-KEY-tailscale leaked into image" >&2
     exit 1
 fi
-if rpm -q gpg-pubkey 2>/dev/null | grep -qiE '^gpg-pubkey-(c95b321b|eb4c1bfd|2596a99e)'; then
-    echo "ERROR: build-only Google Chrome, NVIDIA, or Tailscale GPG pubkey leaked into rpmdb" >&2
+if [[ -e /etc/pki/rpm-gpg/RPM-GPG-KEY-ghostty ]]; then
+    echo "ERROR: build-only /etc/pki/rpm-gpg/RPM-GPG-KEY-ghostty leaked into image" >&2
+    exit 1
+fi
+if rpm -q gpg-pubkey 2>/dev/null | grep -qiE '^gpg-pubkey-(c95b321b|eb4c1bfd|2596a99e|2defb319)'; then
+    echo "ERROR: build-only Google Chrome, NVIDIA, Tailscale, or Ghostty GPG pubkey leaked into rpmdb" >&2
     rpm -q gpg-pubkey >&2
     exit 1
 fi

@@ -1,0 +1,19 @@
+# Build-only scottames/ghostty Copr repository (listed by ghostty.org for Fedora as a community build).
+# Bind-mounted exclusively during Containerfile package installation; never
+# shipped in the runtime image. priority=95 stays alongside google-chrome, and
+# includepkgs restricts this repo strictly to ghostty so Copr rebuilds of
+# Fedora dependencies (e.g. gtk4-layer-shell) can never shadow Fedora RPMs.
+# Copr does not sign repomd.xml (repo_gpgcheck=0); RPMs are verified with
+# gpgcheck=1 against the vendored scottames_ghostty key
+# (fingerprint 2DEF B319 CCC3 F393 B6DA EAB2 97C8 3CA0 FEB5 DAFB).
+[copr-scottames-ghostty]
+name=Copr repo for ghostty owned by scottames
+baseurl=https://download.copr.fedorainfracloud.org/results/scottames/ghostty/fedora-$releasever-$basearch/
+enabled=1
+type=rpm-md
+repo_gpgcheck=0
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ghostty
+includepkgs=ghostty
+priority=95
+skip_if_unavailable=False
