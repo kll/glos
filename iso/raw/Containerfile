@@ -3,7 +3,7 @@
 # both live install media (`ro gelatinous.live`) and the block-copied target OS.
 ARG SOURCE_IMAGE=invalid.invalid/must-pass-source-image:unset
 # Keep BUILDER_IMAGE on Fedora 45 to match BASE_IMAGE (registry.fedoraproject.org/fedora-bootc:45).
-ARG BUILDER_IMAGE=registry.fedoraproject.org/fedora:45@sha256:278bbb8021a5529d295f10999b12253c788bd9c51552637ce1e66386a9669ca0
+ARG BUILDER_IMAGE=registry.fedoraproject.org/fedora:45@sha256:41860454cf28c8c6a5b4196c2c828efecd5dec39ece2969a295dbb700d11895c
 
 # Build systemd-sysinstall, systemd-repart, and systemd-cryptenroll from pinned
 # hanthor/systemd (includes --install-kernel=no / --install-boot-loader=no and
