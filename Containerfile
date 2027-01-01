@@ -1,6 +1,6 @@
 # Use registry.fedoraproject.org instead of quay.io/fedora/fedora-bootc: Quay drops
 # superseded @sha256 pins as soon as :45 moves daily, whereas Fedora's registry retains them.
-ARG BASE_IMAGE=registry.fedoraproject.org/fedora-bootc:45@sha256:3566411d51303884e15534dc70c0de3012c3dea149086aa03287f8751e13b2b9
+ARG BASE_IMAGE=registry.fedoraproject.org/fedora-bootc:45@sha256:cc014fc68bcd8d171eaf289df9c2739eed90b13647d27df1f902d3ae833e8420
 ARG BREW_IMAGE=ghcr.io/ublue-os/brew:latest@sha256:4f76d1863640cfadda2a9ac44a7617b44df2422f68e3c2309e6b212676307ff6
 ARG COMMON_IMAGE=ghcr.io/projectbluefin/common:latest@sha256:97a84cc3c2e3d77e3afa73d9196f707092fcc259b0e62106f0569e28ffe94838
 ARG AKMODS_IMAGE=ghcr.io/ublue-os/akmods:ogc-45@sha256:27bc19b35a8a3fade6302d8d7429c73022070387a7b694eb1cc695eaf355b5df
